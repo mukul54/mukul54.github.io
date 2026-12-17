@@ -1,0 +1,1309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Accelerators and datacenters - ECE 5755 Notes</title>
+    <meta name="description" content="Hardware specialization from CPUs to ASICs, the economics of building a chip, the Google TPU and today's AI accelerators, and warehouse-scale computers: efficiency, cost, tail latency, reliability and AI power.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 9 &middot; Lectures 20 and 21</div>
+    <h1>Accelerators and datacenters</h1>
+    <p class="lede">This chapter covers the two ends of modern computing at scale. The first half asks why general-purpose processors waste most of their energy, how far hardware specialization can go (GPUs, FPGAs, ASICs such as Google's TPU), and when building a custom chip pays for itself. The second half treats a whole datacenter as one computer and studies what limits it: energy efficiency, total cost of ownership, tail latency, failures, and the new power demands of AI.</p>
+    <div class="toc" id="toc"></div>
+
+    <!-- ===================================================== -->
+    <h2 id="energy">Where the energy goes</h2>
+
+    <p>Modern chips are limited by power, so a useful question to ask about a processor is "how much energy does each unit of work cost?" This section measures that cost for a conventional CPU, and the answer motivates everything else in the first half of the chapter.</p>
+
+    <h3>The cost of being programmable</h3>
+
+    <p>Consider what a CPU does to execute a single instruction. It must fetch the instruction (translating its address and reading the instruction cache), decode it into micro-operations, check dependencies and hazards against instructions already in flight, find a free execution unit, read the operands from the register file, move the operands to that unit, <em>do the arithmetic</em>, move the result back, and write the register file. Only one of these nine steps does the work the programmer asked for. All the others exist because the processor is general purpose: it does not know in advance which operation comes next or where its data lives.</p>
+
+    <p>Dally and colleagues measured how the energy of one instruction divides among these activities on an embedded RISC processor ("Efficient Embedded Computing," <em>IEEE Computer</em>, 2008). <strong>Instruction supply</strong> is the energy to fetch and decode instructions. <strong>Data supply</strong> is the energy to move operands through the register file and bypass network. <strong>Clock and control</strong> covers the clock tree and pipeline control logic. <strong>Arithmetic</strong> is the energy of the functional unit itself.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Share of the energy of one instruction on an embedded RISC processor (Dally et al., 2008).</caption>
+        <tr><th>Component</th><th class="num">Share of energy</th></tr>
+        <tr><td>Instruction supply</td><td class="num">42%</td></tr>
+        <tr><td>Data supply</td><td class="num">28%</td></tr>
+        <tr><td>Clock + control</td><td class="num">24%</td></tr>
+        <tr><td>Arithmetic</td><td class="num">6%</td></tr>
+    </table></div>
+
+    <p>Only about 6% of the energy performs the arithmetic. The other 94% is overhead that a general-purpose design pays on every instruction. Specialized hardware attacks that 94% in two ways: it executes fewer instructions (one complex operation, such as a whole matrix tile, replaces many simple ones) and it moves less data (operands stay close to the units that use them).</p>
+
+    <div class="box key"><span class="box-title">Key idea</span><p>About 94% of a CPU's energy per instruction is the cost of being programmable. Specialization saves energy by cutting instruction overhead and data movement; the arithmetic itself costs about the same either way.</p></div>
+
+    <h3>Data movement costs more than arithmetic</h3>
+
+    <p>Once the instruction overhead is removed, what remains is dominated by moving data. The ballpark energies below (numbers credited to Dally at NVIDIA and Olson at ARM) show that reading a 64-bit value from off-chip DRAM costs far more than computing with it.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 230" width="760" role="img" aria-label="Log-scale bar chart of energy per operation: integer op 1 pJ, floating-point op 20 pJ, 64 bits from SRAM 26 pJ, 64 bits from DRAM 1200 pJ">
+        <line x1="230" y1="190" x2="690" y2="190" stroke="#555" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <line x1="230" y1="190" x2="230" y2="196" stroke="#555"/><text x="230" y="210">0.1</text>
+          <line x1="320" y1="190" x2="320" y2="196" stroke="#555"/><text x="320" y="210">1</text>
+          <line x1="410" y1="190" x2="410" y2="196" stroke="#555"/><text x="410" y="210">10</text>
+          <line x1="500" y1="190" x2="500" y2="196" stroke="#555"/><text x="500" y="210">100</text>
+          <line x1="590" y1="190" x2="590" y2="196" stroke="#555"/><text x="590" y="210">1,000</text>
+          <line x1="680" y1="190" x2="680" y2="196" stroke="#555"/><text x="680" y="210">10,000</text>
+          <text x="455" y="226">energy per operation, picojoules (log scale)</text>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="end">
+          <text x="220" y="47">Integer op</text>
+          <text x="220" y="87">Floating-point op</text>
+          <text x="220" y="127">64 bits from local SRAM</text>
+          <text x="220" y="167">64 bits from LPDDR DRAM</text>
+        </g>
+        <rect x="230" y="30" width="90" height="26" fill="#f2f2f2" stroke="#888"/>
+        <rect x="230" y="70" width="207" height="26" fill="#f2f2f2" stroke="#888"/>
+        <rect x="230" y="110" width="217" height="26" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="230" y="150" width="367" height="26" fill="#f8e5e0" stroke="#b5523b"/>
+        <g font-size="13" fill="#333">
+          <text x="328" y="47">~1 pJ</text>
+          <text x="445" y="87">~20 pJ</text>
+          <text x="455" y="127">~26 pJ</text>
+          <text x="605" y="167">~1,200 pJ</text>
+        </g>
+      </svg>
+      <figcaption>Figure 1. Ballpark energy per operation. Fetching one 64-bit word from DRAM costs about 60 times as much as a floating-point operation, so keeping data on chip matters as much as specializing the arithmetic.</figcaption>
+    </figure>
+
+    <p>A DRAM access costs about $1200 / 20 = 60$ floating-point operations. One consequence is that <strong>recomputing a value can be cheaper than reloading it</strong> from memory. The same lesson reappears at the end of the chapter, where the Eyeriss accelerator's measurements put a DRAM access at about 200 times the energy of an ALU operation.</p>
+
+    <h3>Three ways to reduce energy</h3>
+
+    <p>Putting these observations together gives three broad strategies for energy-efficient computing:</p>
+    <ul>
+        <li><strong>Compute less.</strong> Use algorithms that do less total work. Parallel work is not free: a parallel algorithm that does more total operations can cost more energy even if it finishes sooner.</li>
+        <li><strong>Specialize.</strong> Use heterogeneous cores, fixed-function units (video codecs, ML engines), new instructions (AVX vector instructions, AES-NI for encryption), and FPGAs, so each task runs on hardware suited to it.</li>
+        <li><strong>Move less data.</strong> Exploit locality so data is reused on chip, and compress data before moving it.</li>
+    </ul>
+    <p>The next few sections cover specialization. Moving less data runs through all of them, because the most successful accelerators are built around on-chip reuse.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="spectrum">The specialization spectrum</h2>
+
+    <p>The idea behind hardware specialization is to tailor a chip to the characteristics of a <strong>stable</strong> workload, one that will still look the same for the years the chip is in service. The options form a spectrum that trades flexibility for efficiency.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 240" width="760" role="img" aria-label="Spectrum from CPU to GPU to FPGA to ASIC, with flexibility increasing to the left and efficiency increasing to the right">
+        <defs>
+          <marker id="c9-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+          <marker id="c9-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2a5db0"/></marker>
+          <marker id="c9-arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5c8a3a"/></marker>
+        </defs>
+        <line x1="720" y1="30" x2="40" y2="30" stroke="#2a5db0" stroke-width="2" marker-end="url(#c9-arrow-blue)"/>
+        <text x="60" y="22" font-size="13" fill="#2a5db0">more flexibility</text>
+        <g font-size="14" fill="#333" text-anchor="middle">
+          <rect x="40" y="50" width="140" height="70" fill="#f2f2f2" stroke="#888"/>
+          <text x="110" y="80" font-weight="600">CPU</text><text x="110" y="100" font-size="12">latency-optimized</text>
+          <rect x="220" y="50" width="140" height="70" fill="#e8eef9" stroke="#2a5db0"/>
+          <text x="290" y="80" font-weight="600">GPU</text><text x="290" y="100" font-size="12">many throughput cores</text>
+          <rect x="400" y="50" width="140" height="70" fill="#fbf1de" stroke="#c08a2c"/>
+          <text x="470" y="80" font-weight="600">FPGA</text><text x="470" y="100" font-size="12">reconfigurable logic</text>
+          <rect x="580" y="50" width="140" height="70" fill="#edf4e6" stroke="#5c8a3a"/>
+          <text x="650" y="80" font-weight="600">ASIC</text><text x="650" y="100" font-size="12">fixed custom logic</text>
+        </g>
+        <line x1="40" y1="140" x2="720" y2="140" stroke="#5c8a3a" stroke-width="2" marker-end="url(#c9-arrow-green)"/>
+        <text x="700" y="160" font-size="13" fill="#5c8a3a" text-anchor="end">higher efficiency</text>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="110" y="190">perf/W: 1× (baseline)</text>
+          <text x="290" y="190">perf/W: ~10×</text>
+          <text x="470" y="190">(in between)</text>
+          <text x="650" y="190">perf/W: 100–1000×</text>
+          <text x="110" y="212">any program</text>
+          <text x="290" y="212">tensor cores, TMA, codecs</text>
+          <text x="470" y="212">Catapult, Brainwave</text>
+          <text x="650" y="212">TPU, Anton</text>
+        </g>
+      </svg>
+      <figcaption>Figure 2. The hardware specialization spectrum. Moving right gives up flexibility for efficiency. The perf/W figures are rules of thumb relative to well-written C on a CPU and apply only to data-parallel, compute-bound code.</figcaption>
+    </figure>
+
+    <h3>How much specialization buys</h3>
+
+    <p>A rule of thumb from Stanford's CS149 course: relative to well-written C on a CPU, GPU-style throughput cores give about 10 times better performance per watt, and a fixed-function ASIC gives 100 to 1000 times better. These gains appear <em>only if the code is data-parallel and compute-bound</em>, and for ASICs, mostly when it is not floating point (integer and fixed-point logic is much cheaper to build in custom hardware). Before considering specialization, then, three things should be true of a workload: it is stable enough to justify fixed hardware, it has abundant parallelism, and it does enough arithmetic per byte that the arithmetic, not memory, is the bottleneck.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Rules of thumb for performance per watt (Stanford CS149).</caption>
+        <tr><th>Platform</th><th class="num">Perf/W vs. CPU</th></tr>
+        <tr><td>CPU</td><td class="num">1× (baseline)</td></tr>
+        <tr><td>GPU-style throughput cores</td><td class="num">~10×</td></tr>
+        <tr><td>Fixed-function ASIC</td><td class="num">100–1000×</td></tr>
+    </table></div>
+
+    <p>On mobile devices, efficiency can be spent in two ways. A device can <em>run faster for a fixed time</em> (higher clock, more cores) to finish a critical task sooner, drawing high power for a short period. Or it can <em>run at fixed performance for longer</em>, drawing low power for a long period, which suits video playback, health apps and always-on features such as wake-word detection in smart speakers. More efficient hardware buys either speed or battery life.</p>
+
+    <h3>Heterogeneous chips in practice</h3>
+
+    <p>Real chips are already heterogeneous. A recent NVIDIA GPU (Hopper or Blackwell, covered in <a href="08-gpus-cuda.html">Chapter 8</a>) is an array of streaming multiprocessors (SMs), but common operations have their own hardware: matrix math goes to tensor cores (down to FP8 and FP4 precision), bulk memory copies go to the TMA (Tensor Memory Accelerator) in each SM, and the die also carries fixed-function engines for video and JPEG decoding, decompression, RAS (reliability, availability and serviceability) and confidential computing. The question the lecture poses is how far this trend should go.</p>
+
+    <p>A laptop chip shows the same pattern. Apple's M4 system on chip (28 billion transistors, second-generation 3 nm) contains a CPU with 4 performance cores and 6 efficiency cores, a 10-core GPU, a 16-core Neural Engine rated at 38 TOPS (trillion operations per second), and a media engine for H.264, HEVC, ProRes and AV1. All of these share one unified memory at 120 GB/s. Latency-oriented cores, efficiency cores, throughput cores and fixed-function units all sit on one die.</p>
+
+    <p>At the other extreme is Anton, a special-purpose supercomputer for molecular dynamics (Shaw et al., ISCA 2007). It connects 512 ASICs in an $8 \times 8 \times 8$ torus. Each ASIC has a high-throughput interaction subsystem (HTIS) of 32 pairwise-interaction pipelines running at 800 MHz, which compute the forces between pairs of atoms (the inner loop of the simulation), and a "flexible subsystem" of programmable cores at 400 MHz for everything else. Anton was projected to be about 100 times faster than general-purpose machines of 2007. Its design captures a general principle: <strong>specialize the inner loop in hardware and keep a programmable part for the rest.</strong></p>
+
+    <!-- ===================================================== -->
+    <h2 id="fpgas">FPGAs</h2>
+
+    <p>A field-programmable gate array (FPGA) sits between a GPU and an ASIC on the spectrum. Where a CPU die is a few large custom blocks, an FPGA is a regular, tiled fabric of three kinds of element: <strong>logic blocks</strong> that compute, <strong>programmable switches</strong> that route wires between logic blocks, and <strong>I/O blocks</strong> around the edge. Configuring the switches and the contents of the logic blocks turns the same silicon into a different circuit.</p>
+
+    <h3>Lookup tables and flip-flops</h3>
+
+    <p>How can one piece of hardware implement any $n$-input Boolean function? Store the function's truth table. A 3-input <strong>lookup table (LUT)</strong> is 8 SRAM bits feeding an 8:1 multiplexer whose select lines are the three inputs. The inputs pick one of the 8 stored bits, which becomes the output. Changing the 8 bits changes the function. In general a $k$-input LUT needs $2^k$ bits and can implement any of the $2^{2^k}$ Boolean functions of $k$ inputs. Each LUT is followed by an optional flip-flop and a 2:1 multiplexer that selects either the registered or the combinational output, so the fabric can build both combinational logic and state machines. Routing wires the LUTs together into larger circuits.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 290" width="760" role="img" aria-label="A 3-input LUT: eight SRAM bits storing the majority function feed an 8 to 1 mux selected by inputs a, b, c; the output goes to an optional flip-flop and a 2 to 1 mux">
+        <defs>
+          <marker id="c9-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <text x="40" y="16" font-size="13" fill="#333" font-weight="600">3-input LUT = 8 SRAM bits</text>
+        <g font-size="12" fill="#333" font-family="monospace">
+          <text x="100" y="42" text-anchor="end">000</text><text x="100" y="68" text-anchor="end">001</text>
+          <text x="100" y="94" text-anchor="end">010</text><text x="100" y="120" text-anchor="end">011</text>
+          <text x="100" y="146" text-anchor="end">100</text><text x="100" y="172" text-anchor="end">101</text>
+          <text x="100" y="198" text-anchor="end">110</text><text x="100" y="224" text-anchor="end">111</text>
+        </g>
+        <g stroke="#555" stroke-width="1.2">
+          <rect x="110" y="26" width="30" height="24" fill="#fff"/><rect x="110" y="52" width="30" height="24" fill="#fff"/>
+          <rect x="110" y="78" width="30" height="24" fill="#fff"/><rect x="110" y="104" width="30" height="24" fill="#edf4e6"/>
+          <rect x="110" y="130" width="30" height="24" fill="#fff"/><rect x="110" y="156" width="30" height="24" fill="#edf4e6"/>
+          <rect x="110" y="182" width="30" height="24" fill="#edf4e6"/><rect x="110" y="208" width="30" height="24" fill="#edf4e6"/>
+          <line x1="140" y1="38" x2="200" y2="38"/><line x1="140" y1="64" x2="200" y2="64"/>
+          <line x1="140" y1="90" x2="200" y2="90"/><line x1="140" y1="116" x2="200" y2="116"/>
+          <line x1="140" y1="142" x2="200" y2="142"/><line x1="140" y1="168" x2="200" y2="168"/>
+          <line x1="140" y1="194" x2="200" y2="194"/><line x1="140" y1="220" x2="200" y2="220"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <text x="125" y="43">0</text><text x="125" y="69">0</text><text x="125" y="95">0</text><text x="125" y="121">1</text>
+          <text x="125" y="147">0</text><text x="125" y="173">1</text><text x="125" y="199">1</text><text x="125" y="225">1</text>
+        </g>
+        <polygon points="200,20 250,45 250,215 200,240" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="225" y="127" font-size="13" fill="#333" text-anchor="middle">8:1</text>
+        <text x="225" y="143" font-size="13" fill="#333" text-anchor="middle">mux</text>
+        <g stroke="#b5523b" stroke-width="1.5">
+          <line x1="212" y1="280" x2="212" y2="238" marker-end="url(#c9-arr2)"/>
+          <line x1="225" y1="280" x2="225" y2="231" marker-end="url(#c9-arr2)"/>
+          <line x1="238" y1="280" x2="238" y2="225" marker-end="url(#c9-arr2)"/>
+        </g>
+        <g font-size="12" fill="#b5523b" text-anchor="end"><text x="206" y="278">a</text></g>
+        <g font-size="12" fill="#b5523b"><text x="244" y="278">b, c</text></g>
+        <line x1="250" y1="130" x2="320" y2="130" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr2)"/>
+        <rect x="320" y="105" width="70" height="50" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="355" y="127" font-size="13" fill="#333" text-anchor="middle">D  Q</text>
+        <text x="355" y="145" font-size="12" fill="#333" text-anchor="middle">FF</text>
+        <text x="355" y="98" font-size="12" fill="#333" text-anchor="middle">register (optional)</text>
+        <polyline points="285,130 285,195 440,195" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr2)"/>
+        <line x1="390" y1="130" x2="440" y2="130" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr2)"/>
+        <polygon points="440,105 470,120 470,205 440,220" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="455" y="160" font-size="12" fill="#333" text-anchor="middle">2:1</text>
+        <line x1="470" y1="162" x2="520" y2="162" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr2)"/>
+        <text x="528" y="167" font-size="13" fill="#333">out</text>
+        <g font-size="12" fill="#333">
+          <text x="570" y="60">Stored truth table:</text>
+          <text x="570" y="78">majority(a, b, c) = 1 when</text>
+          <text x="570" y="96">at least two inputs are 1.</text>
+          <text x="570" y="124">The inputs select one bit.</text>
+          <text x="570" y="152">Any 3-input function is a</text>
+          <text x="570" y="170">different set of 8 bits.</text>
+        </g>
+      </svg>
+      <figcaption>Figure 3. A 3-input LUT programmed with the majority function. The inputs a, b, c select one of eight stored bits; an optional flip-flop and a 2:1 mux choose between a registered and a combinational output.</figcaption>
+    </figure>
+
+    <p>The same register-transfer-level (RTL) description can target either an FPGA or an ASIC. Take <code>y = (a &amp; b) | c</code>. On an FPGA the synthesis tool maps it into a single 3-input LUT; the circuit can be reprogrammed in minutes, but the programmable routing makes it slower and less energy-efficient. On an ASIC it maps onto standard cells, here an AND2 gate followed by an OR2 gate; the circuit is fixed forever after tapeout, but contains only the gates it needs.</p>
+
+    <h3>FPGAs in the datacenter: Catapult and Brainwave</h3>
+
+    <p>Microsoft's Catapult project (Putnam et al., ISCA 2014) put FPGAs in 1,632 servers to accelerate Bing's search ranking. At the same 95th-percentile latency target, the FPGA-accelerated servers delivered <strong>95% more throughput per server</strong> than software alone. The paper's plot of normalized throughput against latency (normalized to the 95th-percentile target) shows the FPGA curve above and to the left of the software curve everywhere; at the latency target, FPGA throughput is roughly 3.4 versus roughly 1.75 for software. A follow-on system, Brainwave (Fowers et al., ISCA 2018), used FPGAs for deep-neural-network serving and was more than 10 times better than GPUs at batch size 1, where a GPU cannot fill its many cores.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="chip-cost">What it costs to build a chip</h2>
+
+    <p>If an ASIC is up to 1000 times more efficient, why isn't everything an ASIC? Because designing one is slow, risky and expensive. This section walks through the design process and then turns its costs into a simple rule for when an ASIC is worth it.</p>
+
+    <h3>The ASIC design flow</h3>
+
+    <p>A chip goes from idea to silicon in eight stages:</p>
+    <ol>
+        <li><strong>Architecture and specification</strong>: decide what to build and set PPA (power, performance, area) targets.</li>
+        <li><strong>RTL design</strong>: describe the hardware in Verilog or VHDL, or generate it from C++ with high-level synthesis (HLS).</li>
+        <li><strong>Verification</strong>: check the RTL with simulation, formal methods and emulation.</li>
+        <li><strong>Logic synthesis</strong>: translate RTL into gates from a standard-cell library.</li>
+        <li><strong>Physical design</strong>: floorplan, place cells, build the clock tree, and route wires.</li>
+        <li><strong>Signoff</strong>: final timing and power checks, plus DRC (design rule checks) and LVS (layout versus schematic).</li>
+        <li><strong>Tapeout and fabrication</strong>: the layout (GDSII) becomes a set of masks, and the masks produce wafers.</li>
+        <li><strong>Package, test and bring-up</strong>: the first silicon is tested in the lab.</li>
+    </ol>
+    <p>Steps 2 and 3 are the <em>front end</em> (what the chip does), steps 4 to 6 are the <em>back end</em> (how it is laid out), and fabrication takes months per spin. A bug found after tapeout costs a new mask set and months of delay, which is why so much effort goes into verification.</p>
+
+    <h3>Verification dominates</h3>
+
+    <p>Industry surveys (the Siemens EDA / Wilson Research Group functional verification studies) quantify this. In 2018 projects spent on average <strong>53% of their time in verification</strong>. By 2022 there was roughly one verification engineer per design engineer, and up to five per designer for processors. In 2024 only <strong>14% of projects got working first silicon</strong>. Functional (logic) bugs are the top cause of respins, and in 2022, 66% of projects ran late.</p>
+
+    <h3>NRE versus RE</h3>
+
+    <p>Chip costs split into two kinds. <strong>Non-recurring engineering (NRE)</strong> cost is paid once: design and verification engineers, EDA (electronic design automation) tool licenses, test development, and masks. <strong>Recurring engineering (RE)</strong> cost is paid per chip: the wafer cost divided by the number of dies per wafer, adjusted for yield (which depends on defect density and die size, since larger dies are more likely to contain a defect), plus packaging and test. For $N$ chips,</p>
+    $$\text{Total cost} = \text{NRE} + N \times \text{RE}, \qquad \text{cost per chip} = \frac{\text{NRE}}{N} + \text{RE}.$$
+    <p>As $N$ grows, cost per chip falls toward RE. A large NRE is therefore affordable only at high volume, or when each chip saves a lot of money.</p>
+
+    <p>The NRE is large and the schedule is long. One estimate puts the cost of designing a 5 nm chip at about <strong>\$540M</strong> (IBS, 2018). A representative design cycle for a chip of about 0.1 billion transistors with a 10-person team takes roughly 170 weeks:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Design cycle for an ASIC of about 0.1B transistors with a 10-person team. Design NRE covers design and verification; fabrication NRE is paid on each fab spin.</caption>
+        <tr><th>Phase</th><th class="num">Duration</th><th class="num">Ends at (approx.)</th></tr>
+        <tr><td>Design</td><td class="num">~37 weeks</td><td class="num">week 37</td></tr>
+        <tr><td>Verification</td><td class="num">~71 weeks</td><td class="num">week 108</td></tr>
+        <tr><td>Fab #1</td><td class="num">~34 weeks</td><td class="num">week 142</td></tr>
+        <tr><td>Fab #2</td><td class="num">~28 weeks</td><td class="num">week 170</td></tr>
+    </table></div>
+
+    <p>The lecture's question is: which workloads will still look the same in about 2.5 years? (The timeline totals about 3.3 years; design plus verification alone is about 2.1. The slide does not say how its 2.5-year figure was derived, so read it as a rough horizon.) A chip designed for a workload that changes before the chip ships is wasted.</p>
+
+    <h3>Who builds AI chips, and what it takes to start</h3>
+
+    <p>AI chips come from three kinds of companies: traditional chip vendors (NVIDIA, AMD including Xilinx, Intel, Qualcomm), cloud and internet companies (Google, Amazon, Microsoft, Meta, Baidu), and device makers (Apple, Tesla, Huawei). A cloud company builds its own chip because it runs the same workloads at enormous scale, which is exactly the condition under which an ASIC pays off (see the rule below).</p>
+
+    <p>Startups show how much money the work takes. Their first rounds were already in the tens of millions:</p>
+
+    <div class="table-wrap"><table>
+        <caption>First funding of AI chip startups.</caption>
+        <tr><th>Startup</th><th>Raised</th><th class="num">Year</th><th>Later</th></tr>
+        <tr><td>Cerebras</td><td>\$27M Series A</td><td class="num">2016</td><td></td></tr>
+        <tr><td>Graphcore</td><td>\$30M Series A</td><td class="num">2016</td><td>acquired by SoftBank (2024)</td></tr>
+        <tr><td>Nervana</td><td>\$20.5M</td><td class="num">2015</td><td>acquired by Intel (2016)</td></tr>
+        <tr><td>SambaNova</td><td>\$56M Series A</td><td class="num">2018</td><td></td></tr>
+        <tr><td>Lightmatter</td><td>\$33M Series A</td><td class="num">2019</td><td></td></tr>
+        <tr><td>NUVIA</td><td>\$53M Series A</td><td class="num">2019</td><td>acquired by Qualcomm (\$1.4B, 2021)</td></tr>
+        <tr><td>d-Matrix</td><td>\$44M</td><td class="num">2022</td><td></td></tr>
+    </table></div>
+
+    <p>By 2025 and 2026 the rounds had grown to hundreds of millions or billions (figures as of November 2026):</p>
+
+    <div class="table-wrap"><table>
+        <caption>Recent events for AI chip startups.</caption>
+        <tr><th>Startup</th><th>Latest event</th><th>Valuation</th><th>When</th></tr>
+        <tr><td>Cerebras</td><td>IPO on Nasdaq, ~\$6.4B raised</td><td>~\$56B at IPO price</td><td>May 2026</td></tr>
+        <tr><td>Etched</td><td>\$700M round</td><td>\$21B</td><td>Aug 2026</td></tr>
+        <tr><td>Tenstorrent</td><td>\$1.5B Series E</td><td>\$6.2B</td><td>Oct 2026</td></tr>
+        <tr><td>MatX</td><td>\$500M Series B</td><td>not disclosed</td><td>Feb 2026</td></tr>
+        <tr><td>SambaNova</td><td>\$350M+ Series E (Intel invests)</td><td>not disclosed</td><td>Feb 2026</td></tr>
+        <tr><td>Groq</td><td>NVIDIA licenses its technology; \$350M round</td><td>\$3.5B</td><td>Dec 2025; Aug 2026</td></tr>
+        <tr><td>d-Matrix</td><td>\$275M Series C</td><td>\$2B</td><td>Nov 2025</td></tr>
+    </table></div>
+
+    <p>Compare these with the roughly \$540M it takes to design one 5 nm chip.</p>
+
+    <h3 id="payoff">When does an ASIC pay off?</h3>
+
+    <p>A simple model, simplified from the "ASIC Clouds" (Magaki et al., ISCA 2016) and "Moonwalk" (Khazraee et al., ASPLOS 2017) papers, answers the question. Let NRE be the cost to design the ASIC. Let TCO (total cost of ownership) be what running the workload on today's hardware would cost over the chip's lifetime. Suppose the ASIC cuts that TCO by a factor $k$, and define the ratio</p>
+    $$r = \frac{\text{TCO}}{\text{NRE}}.$$
+    <p>With the ASIC, the workload costs $\text{TCO}/k$, so the savings are $\text{TCO}(1 - 1/k)$. The ASIC pays for its NRE when the savings cover it:</p>
+    $$\text{TCO}\left(1 - \frac{1}{k}\right) \ge \text{NRE} \;\Longleftrightarrow\; r\left(1 - \frac{1}{k}\right) \ge 1 \;\Longleftrightarrow\; k \ge \frac{r}{r-1} \qquad (r \gt 1).$$
+
+    <div class="box example"><span class="box-title">Worked example: the required improvement k</span>
+        <p>If $r = 2$ (the workload's lifetime TCO is twice the NRE), then $k \ge 2/(2-1) = 2$: the ASIC must at least halve the cost of running the workload.</p>
+        <p>If $r = 1.25$, then $k \ge 1.25/0.25 = 5$: with a smaller fleet the ASIC must be five times better.</p>
+        <p>If $r = 1.5$, then $k \ge 1.5/0.5 = 3$. If $r = 10$, then $k \ge 10/9 \approx 1.11$.</p>
+        <p>As $r \to 1^{+}$, $k \to \infty$: if the entire TCO barely equals the NRE, no improvement is enough. For $r \le 1$ the ASIC can never pay off. As $r \to \infty$, $k \to 1$: for a very large fleet, even small improvements pay off.</p>
+    </div>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Plot of required TCO improvement k versus r equals TCO over NRE, following k equals r over r minus 1">
+        <line x1="80" y1="280" x2="670" y2="280" stroke="#555" stroke-width="1.5"/>
+        <line x1="80" y1="280" x2="80" y2="35" stroke="#555" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="80" y="298">1</text><text x="196" y="298">2</text><text x="312" y="298">3</text>
+          <text x="428" y="298">4</text><text x="544" y="298">5</text><text x="660" y="298">6</text>
+          <text x="370" y="322">r = TCO / NRE</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="72" y="284">0</text><text x="72" y="244">2</text><text x="72" y="204">4</text>
+          <text x="72" y="164">6</text><text x="72" y="124">8</text><text x="72" y="84">10</text><text x="72" y="44">12</text>
+        </g>
+        <g stroke="#e6e1da" stroke-width="1">
+          <line x1="80" y1="240" x2="670" y2="240"/><line x1="80" y1="200" x2="670" y2="200"/>
+          <line x1="80" y1="160" x2="670" y2="160"/><line x1="80" y1="120" x2="670" y2="120"/>
+          <line x1="80" y1="80" x2="670" y2="80"/><line x1="80" y1="40" x2="670" y2="40"/>
+        </g>
+        <text x="24" y="160" font-size="12" fill="#333" text-anchor="middle" transform="rotate(-90 24 160)">required improvement k</text>
+        <line x1="80" y1="260" x2="670" y2="260" stroke="#888" stroke-width="1" stroke-dasharray="5,4"/>
+        <polyline fill="none" stroke="#b5523b" stroke-width="2" points="90.5,40.0 91.7,61.8 92.9,79.7 94.0,94.6 95.2,107.2 96.3,118.1 97.5,127.5 98.7,135.7 99.8,143.0 101.0,149.4 102.1,155.2 103.3,160.5 104.5,165.2 105.6,169.5 106.8,173.4 107.9,177.0 109.1,180.3 110.3,183.3 111.4,186.2 112.6,188.8 113.7,191.2 114.9,193.5 116.1,195.7 117.2,197.7 118.4,199.6 119.5,201.3 120.7,203.0 121.9,204.6 123.0,206.1 124.2,207.5 125.3,208.8 126.5,210.1 127.7,211.3 128.8,212.5 130.0,213.6 131.1,214.6 132.3,215.6 133.5,216.6 134.6,217.5 135.8,218.4 136.9,219.3 138.1,220.1 139.3,220.9 140.4,221.6 141.6,222.3 142.7,223.0 143.9,223.7 145.1,224.3 146.2,225.0 147.4,225.6 148.5,226.2 149.7,226.7 155.5,229.3 161.3,231.5 167.1,233.4 172.9,235.0 178.7,236.5 184.5,237.8 190.3,239.0 196.1,240.0 201.9,241.0 207.7,241.8 213.5,242.6 219.3,243.3 225.1,244.0 230.9,244.6 236.7,245.2 242.5,245.7 248.3,246.2 254.1,246.7 259.9,247.1 265.7,247.5 271.5,247.9 277.3,248.2 283.1,248.6 288.9,248.9 294.7,249.2 300.5,249.5 306.3,249.7 312.1,250.0 323.7,250.5 335.3,250.9 346.9,251.3 358.5,251.7 370.1,252.0 381.7,252.3 393.3,252.6 404.9,252.9 416.5,253.1 428.1,253.3 439.7,253.6 451.3,253.8 462.9,253.9 474.5,254.1 486.1,254.3 497.7,254.4 509.3,254.6 520.9,254.7 532.5,254.9 544.1,255.0 555.7,255.1 567.3,255.2 578.9,255.3 590.5,255.5 602.1,255.6 613.7,255.7 625.3,255.7 636.9,255.8 648.5,255.9 660.0,256.0"/>
+        <g fill="#2a5db0">
+          <circle cx="109" cy="180" r="4"/><circle cx="138" cy="220" r="4"/><circle cx="196" cy="240" r="4"/><circle cx="312" cy="250" r="4"/>
+        </g>
+        <g font-size="12" fill="#2a5db0">
+          <text x="120" y="176">r = 1.25 → k ≥ 5</text>
+          <text x="148" y="214">r = 1.5 → k ≥ 3</text>
+          <text x="206" y="232">r = 2 → k ≥ 2</text>
+        </g>
+        <text x="330" y="140" font-size="13" fill="#5c8a3a">ASIC pays off (on or above the curve)</text>
+        <text x="420" y="236" font-size="13" fill="#b5523b">k = r / (r − 1)</text>
+        <text x="660" y="274" font-size="12" fill="#666" text-anchor="end">k → 1 as r → ∞</text>
+      </svg>
+      <figcaption>Figure 4. The ASIC pay-off rule. The required TCO improvement $k$ explodes as the lifetime TCO approaches the NRE ($r \to 1$) and falls toward 1 for large fleets.</figcaption>
+    </figure>
+
+    <p>A practical summary is the <strong>two-for-two rule</strong> from the ASIC Clouds paper: if the workload's TCO is more than twice the NRE <em>and</em> the ASIC improves TCO by more than a factor of two, building it likely saves money. The rule is just the point $r = 2$, $k = 2$ on the curve.</p>
+
+    <div class="box tip"><span class="box-title">Exam tip</span><p>Be ready to derive $k \ge r/(r-1)$ from "savings must cover NRE" and to evaluate it for given numbers. Remember the direction of each trend: a bigger fleet (larger $r$) needs a smaller improvement, and anything that lowers NRE raises $r$.</p></div>
+
+    <h3>Making chip design cheaper</h3>
+
+    <p>Because lowering NRE raises $r$ and so lowers the required $k$, there is a broad effort to make chips cheaper to design:</p>
+    <ul>
+        <li><strong>Open PDKs</strong> (process design kits): Google and SkyWater released the SKY130 process in 2020, with free shuttle runs that fabricate small designs at no cost.</li>
+        <li><strong>Open flows</strong>: the OpenROAD project aims to go from RTL to layout in 24 hours with no human in the loop.</li>
+        <li><strong>Generators</strong>: Chisel (2012) and Chipyard (2020) build SoCs from parameterized blocks instead of hand-written RTL.</li>
+        <li><strong>Chiplets</strong>: UCIe (2022) is an open standard for combining several smaller dies in one package, so not every block has to be designed in the newest, most expensive process.</li>
+    </ul>
+
+    <!-- ===================================================== -->
+    <h2 id="tpu">Machine learning and the TPU</h2>
+
+    <p>Machine learning became the main driver of specialization in the last decade. This section explains why ML is such a good target and then studies Google's first Tensor Processing Unit in depth, including what limited it.</p>
+
+    <h3>Why ML pushed specialization</h3>
+
+    <p>The ML workflow has two expensive phases: <em>training</em> a model on the fastest available machine, and <em>serving</em> it (inference) on a fast, cheap machine. Both are costly in energy as well as dollars. A 2019 study (Strubell, Ganesh and McCallum, ACL 2019) estimated that one NLP model search (a Transformer with neural architecture search) emitted 626,155 lbs of CO₂-equivalent, compared with 126,000 lbs for an average car over its lifetime including fuel. That is about five cars.</p>
+
+    <p>Demand is also growing faster than general-purpose hardware improves. Training compute for frontier models grew 4 to 5 times per year from 2010 to 2024 (Epoch AI), and the largest training runs doubled every 3.4 months from 2012 to 2018 (OpenAI, "AI and Compute"). For scale, Moore's law doubles transistors per chip only every 2 years. General-purpose scaling alone cannot keep up, so the field specializes.</p>
+
+    <p>ML is also unusually easy to specialize for, which is why the lecture says that architects "lucked out." A neural-network layer is mostly a matrix-vector product $y = W \cdot x$, with $W$ the weight matrix and $x$ the input activations. That gives three properties: there are <strong>only a few kernels</strong> (matrix multiplication and convolution), the computation is <strong>regular and parallel</strong> (the same operation on huge tensors), and <strong>low precision is fine</strong> (TPU v1 used 8-bit integers). Neural-network hardware is not new: Intel's ETANN (1989) was an analog neural-network chip with 10,240 floating-gate synapses. What changed was the scale of demand.</p>
+
+    <h3>TPU v1</h3>
+
+    <p>Google deployed its first TPU in 2015 (Jouppi et al., "In-Datacenter Performance Analysis of a Tensor Processing Unit," ISCA 2017). It is a PCIe Gen3 x16 card that fits in the slot meant for a SATA disk in a server, acting as a coprocessor for inference. Its main parameters:</p>
+
+    <div class="table-wrap"><table>
+        <caption>TPU v1 at a glance (Jouppi et al., ISCA 2017).</caption>
+        <tr><th>Parameter</th><th>Value</th></tr>
+        <tr><td>Matrix unit</td><td>256 × 256 = 65,536 8-bit multiply-accumulate (MAC) units</td></tr>
+        <tr><td>Peak throughput</td><td>92 TOPS (8-bit)</td></tr>
+        <tr><td>Clock</td><td>700 MHz</td></tr>
+        <tr><td>On-chip buffers</td><td>28 MiB (24 MiB Unified Buffer + 4 MiB accumulators)</td></tr>
+        <tr><td>Off-chip weight memory</td><td>8 GiB DDR3 at 34 GB/s</td></tr>
+        <tr><td>Power</td><td>~40 W busy, 75 W TDP</td></tr>
+        <tr><td>Versus CPU/GPU of the time</td><td>15–30× faster, 30–80× better TOPS/W</td></tr>
+    </table></div>
+
+    <p>The peak follows from the array size: $65{,}536 \text{ MACs} \times 700\,\text{MHz} \approx 45.9 \times 10^{12}$ MACs per second, and counting each MAC as two operations (a multiply and an add) gives about 92 TOPS.</p>
+
+    <p>The block diagram shows how data flows. Input activations sit in the 24 MiB <strong>Unified Buffer</strong>, which the host fills over PCIe. Weights stream from the 8 GiB DDR3 <strong>weight memory</strong> through a <strong>weight FIFO</strong> into the <strong>matrix multiply unit</strong>. Activations flow from the Unified Buffer into the matrix unit, partial sums collect in 4 MiB of <strong>accumulators</strong>, and the results pass through the <strong>activation</strong> function and <strong>normalize/pool</strong> hardware before returning to the Unified Buffer as inputs for the next layer.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 345" width="760" role="img" aria-label="TPU v1 block diagram: host, unified buffer, weight memory and FIFO, 256 by 256 systolic matrix multiply unit, accumulators, activation, normalize and pool, with results returning to the unified buffer; die-area legend">
+        <defs>
+          <marker id="c9-arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <rect x="20" y="85" width="90" height="170" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="65" y="165" font-size="13" fill="#333" text-anchor="middle">Host</text>
+        <text x="65" y="183" font-size="12" fill="#333" text-anchor="middle">(PCIe)</text>
+        <rect x="150" y="130" width="140" height="90" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="220" y="160" font-size="13" fill="#333" text-anchor="middle">Unified Buffer</text>
+        <text x="220" y="178" font-size="12" fill="#333" text-anchor="middle">24 MiB</text>
+        <text x="220" y="196" font-size="12" fill="#333" text-anchor="middle">(activations)</text>
+        <line x1="112" y1="175" x2="148" y2="175" stroke="#555" stroke-width="1.5" marker-start="url(#c9-arr3)" marker-end="url(#c9-arr3)"/>
+        <rect x="335" y="8" width="240" height="40" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="455" y="25" font-size="12" fill="#333" text-anchor="middle">Weight memory (off-chip DRAM)</text>
+        <text x="455" y="41" font-size="12" fill="#333" text-anchor="middle">8 GiB DDR3, 34 GB/s</text>
+        <rect x="385" y="66" width="140" height="28" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="455" y="85" font-size="12" fill="#333" text-anchor="middle">Weight FIFO</text>
+        <line x1="455" y1="48" x2="455" y2="64" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <line x1="455" y1="94" x2="455" y2="110" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <rect x="335" y="112" width="240" height="118" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="455" y="130" font-size="13" fill="#333" text-anchor="middle">Matrix multiply unit: 256 × 256 MACs</text>
+        <g fill="#fff" stroke="#c08a2c" stroke-width="1">
+          <rect x="365" y="140" width="18" height="18"/><rect x="389" y="140" width="18" height="18"/><rect x="413" y="140" width="18" height="18"/><rect x="437" y="140" width="18" height="18"/><rect x="461" y="140" width="18" height="18"/><rect x="485" y="140" width="18" height="18"/><rect x="509" y="140" width="18" height="18"/><rect x="533" y="140" width="18" height="18"/>
+          <rect x="365" y="164" width="18" height="18"/><rect x="389" y="164" width="18" height="18"/><rect x="413" y="164" width="18" height="18"/><rect x="437" y="164" width="18" height="18"/><rect x="461" y="164" width="18" height="18"/><rect x="485" y="164" width="18" height="18"/><rect x="509" y="164" width="18" height="18"/><rect x="533" y="164" width="18" height="18"/>
+          <rect x="365" y="188" width="18" height="18"/><rect x="389" y="188" width="18" height="18"/><rect x="413" y="188" width="18" height="18"/><rect x="437" y="188" width="18" height="18"/><rect x="461" y="188" width="18" height="18"/><rect x="485" y="188" width="18" height="18"/><rect x="509" y="188" width="18" height="18"/><rect x="533" y="188" width="18" height="18"/>
+        </g>
+        <text x="455" y="222" font-size="11" fill="#333" text-anchor="middle">systolic array (partial grid shown)</text>
+        <line x1="290" y1="175" x2="333" y2="175" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <rect x="370" y="255" width="140" height="32" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="440" y="276" font-size="12" fill="#333" text-anchor="middle">Accumulators 4 MiB</text>
+        <line x1="440" y1="230" x2="440" y2="253" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <rect x="535" y="255" width="90" height="32" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="580" y="276" font-size="12" fill="#333" text-anchor="middle">Activation</text>
+        <line x1="510" y1="271" x2="533" y2="271" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <rect x="645" y="255" width="105" height="32" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="697" y="276" font-size="12" fill="#333" text-anchor="middle">Normalize/pool</text>
+        <line x1="625" y1="271" x2="643" y2="271" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <polyline points="697,287 697,312 220,312 220,222" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c9-arr3)"/>
+        <text x="460" y="330" font-size="12" fill="#333" text-anchor="middle">results return to the Unified Buffer (next layer's inputs)</text>
+        <text x="600" y="78" font-size="12" fill="#333" font-weight="600">Die area</text>
+        <rect x="600" y="88" width="14" height="14" fill="#e8eef9" stroke="#2a5db0"/><text x="620" y="100" font-size="12" fill="#333">buffers 37%</text>
+        <rect x="600" y="110" width="14" height="14" fill="#fbf1de" stroke="#c08a2c"/><text x="620" y="122" font-size="12" fill="#333">compute 30%</text>
+        <rect x="600" y="132" width="14" height="14" fill="#edf4e6" stroke="#5c8a3a"/><text x="620" y="144" font-size="12" fill="#333">I/O 10%</text>
+        <rect x="600" y="154" width="14" height="14" fill="#f8e5e0" stroke="#b5523b"/><text x="620" y="166" font-size="12" fill="#333">control 2%</text>
+      </svg>
+      <figcaption>Figure 5. TPU v1 block diagram, redrawn and simplified from Jouppi et al. (2017). Blue blocks are buffers, amber blocks are compute. Weights stream in from off-chip DDR3; activations and results stay on chip in the Unified Buffer.</figcaption>
+    </figure>
+
+    <p>The die-area breakdown is telling: buffers take 37% of the area, compute 30%, I/O 10%, and control only 2%. (These shares sum to 79%; the remainder is not labeled.) Compare that 2% with the 24% of CPU energy spent on clock and control: the TPU spends its silicon on arithmetic and on-chip storage, not on deciding what to do next.</p>
+
+    <h3>How a systolic array works</h3>
+
+    <p>The TPU's matrix unit is a <strong>systolic array</strong>, the "new idea" the lecture credits to TPU v1. The lecture names it without drawing its dataflow, so here is a short explanation of the standard weight-stationary design used by TPU v1. Each processing element (PE) holds one weight. Activations enter from the left edge and move one PE to the right each cycle; partial sums enter from the top and move one PE down each cycle. In every cycle each PE multiplies the activation passing through it by its stored weight, adds the product to the partial sum arriving from above, and passes both values on. Each column therefore accumulates a dot product as data flows down it, and the finished sums leave at the bottom into the accumulators. Inputs to successive rows are staggered by one cycle, so each activation meets the partial sum for the same output at the right time.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Weight-stationary systolic array: a 3 by 3 grid of processing elements each holding a weight; inputs flow right, partial sums flow down into accumulators; a detail of one processing element">
+        <defs>
+          <marker id="c9-arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="12" fill="#333">
+          <text x="30" y="30" font-weight="600">Inputs enter from the left,</text>
+          <text x="30" y="46" font-weight="600">row i delayed i cycles</text>
+        </g>
+        <g font-size="13" fill="#2a5db0" text-anchor="end">
+          <text x="200" y="94">x1</text>
+          <text x="200" y="164">· x2</text>
+          <text x="200" y="234">· · x3</text>
+        </g>
+        <g stroke="#2a5db0" stroke-width="1.5">
+          <line x1="206" y1="90" x2="258" y2="90" marker-end="url(#c9-arr4)"/>
+          <line x1="206" y1="160" x2="258" y2="160" marker-end="url(#c9-arr4)"/>
+          <line x1="206" y1="230" x2="258" y2="230" marker-end="url(#c9-arr4)"/>
+          <line x1="320" y1="90" x2="338" y2="90" marker-end="url(#c9-arr4)"/><line x1="400" y1="90" x2="418" y2="90" marker-end="url(#c9-arr4)"/>
+          <line x1="320" y1="160" x2="338" y2="160" marker-end="url(#c9-arr4)"/><line x1="400" y1="160" x2="418" y2="160" marker-end="url(#c9-arr4)"/>
+          <line x1="320" y1="230" x2="338" y2="230" marker-end="url(#c9-arr4)"/><line x1="400" y1="230" x2="418" y2="230" marker-end="url(#c9-arr4)"/>
+        </g>
+        <g stroke="#b5523b" stroke-width="1.5">
+          <line x1="290" y1="44" x2="290" y2="63" marker-end="url(#c9-arr4)"/><line x1="370" y1="44" x2="370" y2="63" marker-end="url(#c9-arr4)"/><line x1="450" y1="44" x2="450" y2="63" marker-end="url(#c9-arr4)"/>
+          <line x1="290" y1="115" x2="290" y2="133" marker-end="url(#c9-arr4)"/><line x1="370" y1="115" x2="370" y2="133" marker-end="url(#c9-arr4)"/><line x1="450" y1="115" x2="450" y2="133" marker-end="url(#c9-arr4)"/>
+          <line x1="290" y1="185" x2="290" y2="203" marker-end="url(#c9-arr4)"/><line x1="370" y1="185" x2="370" y2="203" marker-end="url(#c9-arr4)"/><line x1="450" y1="185" x2="450" y2="203" marker-end="url(#c9-arr4)"/>
+          <line x1="290" y1="255" x2="290" y2="273" marker-end="url(#c9-arr4)"/><line x1="370" y1="255" x2="370" y2="273" marker-end="url(#c9-arr4)"/><line x1="450" y1="255" x2="450" y2="273" marker-end="url(#c9-arr4)"/>
+        </g>
+        <g font-size="11" fill="#b5523b" text-anchor="middle">
+          <text x="290" y="38">0</text><text x="370" y="38">0</text><text x="450" y="38">0</text>
+        </g>
+        <g fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5">
+          <rect x="260" y="65" width="60" height="50"/><rect x="340" y="65" width="60" height="50"/><rect x="420" y="65" width="60" height="50"/>
+          <rect x="260" y="135" width="60" height="50"/><rect x="340" y="135" width="60" height="50"/><rect x="420" y="135" width="60" height="50"/>
+          <rect x="260" y="205" width="60" height="50"/><rect x="340" y="205" width="60" height="50"/><rect x="420" y="205" width="60" height="50"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <text x="290" y="95">w11</text><text x="370" y="95">w12</text><text x="450" y="95">w13</text>
+          <text x="290" y="165">w21</text><text x="370" y="165">w22</text><text x="450" y="165">w23</text>
+          <text x="290" y="235">w31</text><text x="370" y="235">w32</text><text x="450" y="235">w33</text>
+        </g>
+        <rect x="260" y="275" width="220" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="middle"><text x="290" y="293">y1</text><text x="370" y="293">y2</text><text x="450" y="293">y3</text></g><text x="250" y="293" font-size="12" fill="#333" text-anchor="end">accumulators</text>
+        <text x="370" y="320" font-size="12" fill="#333" text-anchor="middle">column j produces yj = w1j·x1 + w2j·x2 + w3j·x3</text>
+        <rect x="560" y="95" width="150" height="110" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="635" y="140" font-size="13" fill="#333" text-anchor="middle">PE holds w</text>
+        <text x="635" y="160" font-size="12" fill="#333" text-anchor="middle">psum_out =</text>
+        <text x="635" y="176" font-size="12" fill="#333" text-anchor="middle">psum_in + w · x</text>
+        <line x1="515" y1="150" x2="558" y2="150" stroke="#2a5db0" stroke-width="1.5" marker-end="url(#c9-arr4)"/>
+        <text x="520" y="143" font-size="12" fill="#2a5db0">x in</text>
+        <line x1="710" y1="150" x2="748" y2="150" stroke="#2a5db0" stroke-width="1.5" marker-end="url(#c9-arr4)"/>
+        <text x="712" y="143" font-size="12" fill="#2a5db0">x out</text>
+        <line x1="635" y1="60" x2="635" y2="93" stroke="#b5523b" stroke-width="1.5" marker-end="url(#c9-arr4)"/>
+        <text x="642" y="74" font-size="12" fill="#b5523b">psum in</text>
+        <line x1="635" y1="205" x2="635" y2="240" stroke="#b5523b" stroke-width="1.5" marker-end="url(#c9-arr4)"/>
+        <text x="642" y="232" font-size="12" fill="#b5523b">psum out</text>
+        <text x="635" y="270" font-size="12" fill="#333" text-anchor="middle">one PE (detail)</text>
+      </svg>
+      <figcaption>Figure 6. A weight-stationary systolic array (3 × 3 shown; TPU v1 is 256 × 256). Each PE keeps one weight, activations (blue) move right, partial sums (red) move down, and each column delivers one output to the accumulators.</figcaption>
+    </figure>
+
+    <p>The design embodies both energy lessons from the start of the chapter. There is no per-operation instruction fetch, because the array does the same multiply-add everywhere, every cycle. And each value read from the Unified Buffer is reused by every PE in its row (256 times) as it marches across, while each weight is reused for every input that passes through its PE, so very little data travels far.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span><p>The same reuse idea drives the tiled matrix multiply in the <a href="labs.html#cuda">in-class CUDA exercise</a>: a block of threads loads tiles of A and B into shared memory once and reuses each value many times from registers, instead of rereading it from DRAM.</p></div>
+
+    <h3 id="tpu-roofline">Is the TPU compute bound? A roofline analysis</h3>
+
+    <p>Recall the roofline model from <a href="08-gpus-cuda.html">Chapter 8</a> (Williams, Waterman and Patterson, CACM 2009). A kernel's <strong>arithmetic intensity</strong> $I$ is the number of operations it performs per byte moved from DRAM. Its attainable performance is capped either by the chip's peak compute or by memory bandwidth times intensity:</p>
+    $$\text{Attainable performance} = \min\left(\text{Peak compute},\; \text{Bandwidth} \times I\right).$$
+    <p>The two lines meet at the <strong>ridge point</strong> $I_{\text{ridge}} = \text{Peak}/\text{Bandwidth}$. Kernels to the left of the ridge are memory bound; kernels to the right are compute bound. For example, vector addition does 1 FLOP per 12 bytes (two 4-byte loads and one 4-byte store), about 0.08 FLOP/byte, far down the memory-bound slope. The H100 GPU from Chapter 8 has its ridge at about 20 FLOP/byte.</p>
+
+    <p>For TPU v1 the relevant intensity is operations per byte of <em>weights</em> fetched from DRAM, since weights are what stream from off chip. Its ridge is at <strong>1350 ops per weight byte</strong>. Jouppi et al. measured six production applications that together represented Google's inference workload:</p>
+
+    <div class="table-wrap"><table>
+        <caption>TPU v1 applications, their intensity and their share of deployed TPUs (Jouppi et al., 2017).</caption>
+        <tr><th>Apps</th><th class="num">Ops / weight byte</th><th class="num">Share of TPUs</th></tr>
+        <tr><td>MLP0, MLP1 (multilayer perceptrons)</td><td class="num">200, 168</td><td class="num">61%</td></tr>
+        <tr><td>LSTM0, LSTM1 (recurrent networks)</td><td class="num">64, 96</td><td class="num">29%</td></tr>
+        <tr><td>CNN0, CNN1 (convolutional networks)</td><td class="num">2888, 1750</td><td class="num">5%</td></tr>
+    </table></div>
+
+    <div class="box example"><span class="box-title">Worked example: which TPU apps are memory bound?</span>
+        <p>(a) Compare each intensity with the ridge of 1350. MLP0 (200), MLP1 (168), LSTM0 (64) and LSTM1 (96) are all left of the ridge, so they are memory bound. CNN0 (2888) and CNN1 (1750) are right of it and compute bound.</p>
+        <p>(b) The memory-bound apps run on $61\% + 29\% = 90\%$ of the TPUs. About 90% of the deployed workload is limited by the 34 GB/s weight bandwidth, not by the 65,536 MACs.</p>
+        <p>(c) What to change in TPU v2: the lecture leaves this open. Given the analysis, the natural answer is far more memory bandwidth, which is the direction later TPUs took with HBM (high-bandwidth memory).</p>
+    </div>
+
+    <p>A note on units. Dividing 92 TOPS by 34 GB/s gives about 2700, not 1350. The ridge of 1350 counts one MAC as one operation: $45.9 \times 10^{12}$ MACs/s $\div$ $34 \times 10^{9}$ B/s $\approx 1350$. The roofline plot's vertical axis is in TOPS (two operations per MAC), so a point at intensity $I$ sits at about $2 \times 34\,\text{GB/s} \times I$; MLP0 at 200 lands near 13.6 TOPS.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 350" width="760" role="img" aria-label="TPU v1 roofline on log-log axes: memory-bound slope up to the ridge at 1350, flat roof at 92 TOPS; LSTM and MLP points on the slope, CNN points on the roof">
+        <line x1="90" y1="300" x2="700" y2="300" stroke="#555" stroke-width="1.5"/>
+        <line x1="90" y1="300" x2="90" y2="45" stroke="#555" stroke-width="1.5"/>
+        <g stroke="#e6e1da" stroke-width="1">
+          <line x1="290" y1="300" x2="290" y2="50"/><line x1="490" y1="300" x2="490" y2="50"/><line x1="690" y1="300" x2="690" y2="50"/>
+          <line x1="90" y1="180" x2="700" y2="180"/><line x1="90" y1="60" x2="700" y2="60"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="90" y="318">10</text><text x="290" y="318">100</text><text x="490" y="318">1,000</text><text x="690" y="318">10,000</text>
+          <text x="395" y="340">ops per weight byte (log scale)</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="82" y="304">1</text><text x="82" y="184">10</text><text x="82" y="64">100</text>
+        </g>
+        <text x="30" y="175" font-size="12" fill="#333" text-anchor="middle" transform="rotate(-90 30 175)">TOPS (log scale)</text>
+        <polyline points="123.5,300 516.1,64.3 700,64.3" fill="none" stroke="#b5523b" stroke-width="2.5"/>
+        <line x1="516.1" y1="64.3" x2="516.1" y2="300" stroke="#888" stroke-width="1" stroke-dasharray="4,4"/>
+        <text x="524" y="285" font-size="12" fill="#333">ridge = 1350</text>
+        <text x="600" y="54" font-size="12" fill="#333" text-anchor="middle">peak ≈ 92 TOPS</text>
+        <text x="150" y="225" font-size="13" fill="#b5523b" transform="rotate(-31 150 225)">memory bound</text>
+        <text x="600" y="90" font-size="13" fill="#5c8a3a" text-anchor="middle">compute bound</text>
+        <g fill="#2a5db0"><circle cx="251.2" cy="223.4" r="5"/><circle cx="286.5" cy="202.2" r="5"/></g>
+        <g fill="#c08a2c"><circle cx="335.1" cy="173.1" r="5"/><circle cx="350.2" cy="164.0" r="5"/></g>
+        <g fill="#5c8a3a"><circle cx="538.6" cy="64.3" r="5"/><circle cx="582.1" cy="64.3" r="5"/></g>
+        <g font-size="12" fill="#333">
+          <text x="236" y="250">LSTM0 (64)</text>
+          <text x="296" y="216">LSTM1 (96)</text>
+          <text x="330" y="196">MLP1 (168)</text>
+          <text x="340" y="150" text-anchor="end">MLP0 (200)</text>
+          <text x="536" y="112">CNN1 (1750), CNN0 (2888)</text>
+        </g>
+        <g font-size="12" fill="#333">
+          <circle cx="110" cy="62" r="5" fill="#c08a2c"/><text x="122" y="66">MLPs: 61% of TPUs</text>
+          <circle cx="110" cy="82" r="5" fill="#2a5db0"/><text x="122" y="86">LSTMs: 29% of TPUs</text>
+          <circle cx="110" cy="102" r="5" fill="#5c8a3a"/><text x="122" y="106">CNNs: 5% of TPUs</text>
+        </g>
+      </svg>
+      <figcaption>Figure 7. TPU v1 roofline. Points are drawn at their roofline upper bound. The MLPs and LSTMs, about 90% of the deployed workload, sit on the memory-bound slope left of the ridge; only the CNNs reach the compute roof.</figcaption>
+    </figure>
+
+    <h3>Latency limits batching</h3>
+
+    <p>One way to raise arithmetic intensity is batching: process many inputs at once so each weight fetched from DRAM is used many times. Inference has a latency limit, however. For MLP0 the service required a 99th-percentile response time of 7 ms. The table compares platforms at their best batch size under that limit (Jouppi et al., Table 4):</p>
+
+    <div class="table-wrap"><table>
+        <caption>MLP0 under a 7 ms 99th-percentile latency limit.</caption>
+        <tr><th>Platform</th><th class="num">Batch</th><th class="num">99th-pct latency</th><th class="num">Inferences/s</th><th class="num">% of max</th></tr>
+        <tr><td>CPU</td><td class="num">16</td><td class="num">7.2 ms</td><td class="num">5,482</td><td class="num">42%</td></tr>
+        <tr><td>GPU</td><td class="num">16</td><td class="num">6.7 ms</td><td class="num">13,461</td><td class="num">37%</td></tr>
+        <tr><td>TPU</td><td class="num">200</td><td class="num">7.0 ms</td><td class="num">225,000</td><td class="num">80%</td></tr>
+        <tr><td>TPU</td><td class="num">250</td><td class="num">10.0 ms</td><td class="num">280,000</td><td class="num">100%</td></tr>
+    </table></div>
+
+    <p>Larger batches raise throughput but also latency: the TPU at batch 250 reaches its maximum of 280,000 inferences per second but takes 10 ms, missing the limit. At batch 200 it meets the 7 ms limit at $225{,}000 / 280{,}000 \approx 80\%$ of its peak, while the GPU manages only 37% of its peak and the CPU 42%. Under the same latency bound, the TPU delivers about 17 times the GPU's inferences per second. Its simple, deterministic design (no caches, no out-of-order execution, no multithreading) keeps the latency distribution tight, so it can use larger batches without breaking the tail-latency limit.</p>
+
+    <p>The TPU paper also carried a lesson about knowing your workload: "We found that despite a recent emphasis on CNNs in the architecture community, they constitute only about 5% of the representative NN workload for our datacenters, which suggests more attention should be paid to MLPs and LSTMs." Profile the real workload before you specialize for it.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="accelerators-today">TPUs since v1 and today's AI accelerators</h2>
+
+    <p>Later TPUs grew from a single card into machines of thousands of chips, and memory and interconnect became the main design problem.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Three TPU generations (Jouppi et al., ISCA 2017 and ISCA 2023; Google, 2025).</caption>
+        <tr><th></th><th>TPU v1</th><th>TPU v4</th><th>Ironwood</th></tr>
+        <tr><td>Deployed</td><td>2015</td><td>2020</td><td>2025</td></tr>
+        <tr><td>System size</td><td>1 chip (PCIe card)</td><td>4,096 chips</td><td>9,216 chips per pod</td></tr>
+        <tr><td>Per chip</td><td>92 TOPS (8-bit), 34 GB/s</td><td>2.1× TPU v3</td><td>4,614 TFLOPS (FP8), 7.37 TB/s HBM</td></tr>
+        <tr><td>New idea</td><td>systolic matrix unit</td><td>optical switches, SparseCores</td><td>built for inference</td></tr>
+    </table></div>
+
+    <p>Note how Ironwood's memory bandwidth (7.37 TB/s) is more than 200 times TPU v1's 34 GB/s, which answers the "what would you change" question from the roofline exercise. Every large cloud company now builds its own accelerator, and they all follow the TPU v1 recipe of matrix units, large on-chip SRAM, and high memory bandwidth:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Hyperscaler accelerators.</caption>
+        <tr><th>Chip</th><th>Company</th><th>Memory</th><th>Built for</th></tr>
+        <tr><td>Ironwood TPU</td><td>Google</td><td>192 GB HBM, 7.37 TB/s</td><td>inference at pod scale</td></tr>
+        <tr><td>Trainium2</td><td>AWS</td><td>96 GiB HBM, 2.9 TB/s</td><td>training + inference</td></tr>
+        <tr><td>MTIA v2</td><td>Meta</td><td>256 MB SRAM + 128 GB LPDDR5</td><td>ranking + recommendation</td></tr>
+        <tr><td>Maia 100</td><td>Microsoft</td><td>64 GB HBM2E, 1.8 TB/s</td><td>OpenAI models, Copilot, Bing</td></tr>
+    </table></div>
+
+    <!-- ===================================================== -->
+    <h2 id="programming">Programming heterogeneous systems</h2>
+
+    <p>Heterogeneity creates problems on both sides of the hardware/software boundary. The <strong>software developer</strong> must map each part of an application onto the right processor, and scheduling work across different kinds of units gets harder. The <strong>hardware designer</strong> must choose the mix of resources. Too few throughput cores gives a low parallel peak; too few latency-oriented cores leaves the serial parts slow, and Amdahl's law (<a href="01-foundations.html">Chapter 1</a>) then caps the overall speedup. The designer also has to decide how much die area to give a single function such as video decoding. Overall, the burden moves to the programmer.</p>
+
+    <p>A useful way to think about programming systems is a triangle of three goals: <strong>performance</strong>, <strong>productivity</strong> (ease of writing code) and <strong>generality</strong> (the range of programs you can express). Most languages pick two. C, C++ and Java are fast and general but hard to use. Python and Ruby are easy and general but slow. <strong>Domain-specific languages (DSLs)</strong> such as SQL, MATLAB and PyTorch give up generality to get both performance and productivity: because they only express one kind of computation, their compilers know enough to generate efficient code for it.</p>
+
+    <p>ML frameworks show this in practice. A program written in PyTorch or JAX can be compiled to different targets: <code>torch.compile</code> generates Triton kernels for GPUs or C++/OpenMP code for CPUs, and the XLA compiler targets TPUs. The compiler, not the programmer, does the "right tool for the job" mapping.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="wsc">The datacenter as a computer</h2>
+
+    <p>The second half of the chapter moves from single chips to whole buildings. When you run a web search on a phone, a little work happens on the device, the request travels a network a few milliseconds away, and most of the work happens in a datacenter of hundreds of thousands of servers. The main reference for this material is <em>The Datacenter as a Computer</em> (Barroso, Hölzle and Ranganathan, 3rd edition, 2019), whose central idea is to treat the whole building as one machine: a <strong>warehouse-scale computer (WSC)</strong>.</p>
+
+    <p>A datacenter is a scaled-up machine room built from commodity parts: servers (CPUs, DRAM, flash, disks), Ethernet networks, and a commodity operating system. It holds tens to hundreds of thousands of servers, plus power delivery, cooling and backup power, plus the software that runs it all (cluster management and the services themselves). A complete campus includes electrical rooms, transformers and a substation (one example is a 50-MVA substation), backup generators and UPS (uninterruptible power supply) systems, air handlers, chillers and cooling towers, and network entry points. The facility is <strong>co-designed with the servers</strong>, which is why a datacenter can be optimized as one system.</p>
+
+    <h3>Latency numbers to know</h3>
+
+    <p>Reasoning about a WSC requires a feel for how long things take, from a cache hit to a packet crossing an ocean. The values below come from Barroso et al. (Table 2.3, updated from numbers popularized by Jeff Dean). Each step is roughly an order of magnitude.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Latency numbers to know.</caption>
+        <tr><th>Operation</th><th class="num">Latency</th></tr>
+        <tr><td>L1 cache reference</td><td class="num">1.5 ns</td></tr>
+        <tr><td>Branch mispredict</td><td class="num">6 ns</td></tr>
+        <tr><td>Main memory reference</td><td class="num">100 ns</td></tr>
+        <tr><td>Compress 1 KB (Snappy)</td><td class="num">2 µs</td></tr>
+        <tr><td>Read 1 MB sequentially from memory</td><td class="num">12 µs</td></tr>
+        <tr><td>SSD random read</td><td class="num">100 µs</td></tr>
+        <tr><td>Read 1 MB from a 10 Gb/s network</td><td class="num">1 ms</td></tr>
+        <tr><td>Read 1 MB sequentially from disk</td><td class="num">10 ms</td></tr>
+        <tr><td>Packet California → Netherlands → California</td><td class="num">150 ms</td></tr>
+    </table></div>
+
+    <div class="box example"><span class="box-title">Worked example: ordering latencies</span>
+        <p>Order from fastest to slowest: (A) read 1 MB from disk, (B) main memory reference, (C) packet CA → NL → CA, (D) SSD random read, (E) L1 cache reference, (F) read 1 MB from memory.</p>
+        <p>Answer: E (1.5 ns) &lt; B (100 ns) &lt; F (12 µs) &lt; D (100 µs) &lt; A (10 ms) &lt; C (150 ms). As a sanity check on the network row, 1 MB is 8 Mb, and $8\,\text{Mb} / 10\,\text{Gb/s} = 0.8$ ms, about 1 ms.</p>
+    </div>
+
+    <!-- ===================================================== -->
+    <h2 id="efficiency">Energy efficiency and cost</h2>
+
+    <h3>PUE, SPUE and the efficiency formula</h3>
+
+    <p>The efficiency of a datacenter is the useful computation it delivers per unit of energy it draws. Barroso et al. factor it into three terms, each owned by a different part of the system:</p>
+    $$\text{Efficiency} = \frac{\text{Computation}}{\text{Total energy}} = \underbrace{\frac{1}{\text{PUE}}}_{\text{facility}} \times \underbrace{\frac{1}{\text{SPUE}}}_{\text{server power conversion}} \times \underbrace{\frac{\text{Computation}}{\text{IT energy}}}_{\text{server architecture}}.$$
+    <ul>
+        <li><strong>PUE (power usage effectiveness)</strong> measures the building: $\text{PUE} = \dfrac{\text{total facility energy}}{\text{IT equipment energy}}$. A PUE of 1 would mean every joule reaches the servers, network and storage. The remainder goes to cooling, power distribution losses, lighting and so on. The industry average in 2025 was 1.54; Google's fleet averaged 1.09.</li>
+        <li><strong>SPUE (server PUE)</strong> measures power conversion inside each server: the ratio of the power entering the server to the power that reaches the electronic components that compute (CPU, DRAM, disks, network interfaces), so it captures losses in power supplies, voltage regulators and fans. It was 1.6 to 1.8 a decade ago; the best servers are now at or below 1.11.</li>
+        <li><strong>Computation per IT energy</strong> measures the server architecture: how much work per joule the chips themselves do. This is where the specialization of the first half of the chapter applies.</li>
+    </ul>
+
+    <figure>
+      <svg viewBox="0 0 760 300" width="760" role="img" aria-label="Energy flow from facility energy to IT energy to component energy to computation, with PUE, SPUE and work-per-joule factors; stacked bars comparing PUE 1.54 and PUE 1.09">
+        <defs>
+          <marker id="c9-arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="15" y="20" width="140" height="50" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="85" y="42">Total facility</text><text x="85" y="60">energy</text>
+          <rect x="215" y="20" width="140" height="50" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="285" y="42">IT equipment</text><text x="285" y="60">energy</text>
+          <rect x="415" y="20" width="140" height="50" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="485" y="42">Energy reaching</text><text x="485" y="60">components</text>
+          <rect x="615" y="20" width="135" height="50" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="682" y="50">Computation</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="155" y1="45" x2="213" y2="45" marker-end="url(#c9-arr5)"/>
+          <line x1="355" y1="45" x2="413" y2="45" marker-end="url(#c9-arr5)"/>
+          <line x1="555" y1="45" x2="613" y2="45" marker-end="url(#c9-arr5)"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="185" y="90" font-weight="600">÷ PUE</text>
+          <text x="185" y="106">cooling, UPS,</text><text x="185" y="120">power distribution</text>
+          <text x="385" y="90" font-weight="600">÷ SPUE</text>
+          <text x="385" y="106">power supplies,</text><text x="385" y="120">regulators, fans</text>
+          <text x="585" y="90" font-weight="600">× work per joule</text>
+          <text x="585" y="106">server</text><text x="585" y="120">architecture</text>
+        </g>
+        <text x="20" y="160" font-size="13" fill="#333" font-weight="600">Energy drawn per 1 J delivered to IT equipment</text>
+        <text x="190" y="193" font-size="12" fill="#333" text-anchor="end">Industry avg, PUE 1.54</text>
+        <rect x="200" y="176" width="300" height="26" fill="#e8eef9" stroke="#2a5db0"/>
+        <text x="350" y="194" font-size="12" fill="#333" text-anchor="middle">IT energy 1.00</text>
+        <rect x="500" y="176" width="162" height="26" fill="#fbf1de" stroke="#c08a2c"/>
+        <text x="581" y="194" font-size="12" fill="#333" text-anchor="middle">overhead 0.54 (35%)</text>
+        <text x="190" y="233" font-size="12" fill="#333" text-anchor="end">Google fleet, PUE 1.09</text>
+        <rect x="200" y="216" width="300" height="26" fill="#e8eef9" stroke="#2a5db0"/>
+        <text x="350" y="234" font-size="12" fill="#333" text-anchor="middle">IT energy 1.00</text>
+        <rect x="500" y="216" width="27" height="26" fill="#fbf1de" stroke="#c08a2c"/>
+        <text x="535" y="234" font-size="12" fill="#333">overhead 0.09 (8%)</text>
+        <line x1="200" y1="258" x2="680" y2="258" stroke="#555" stroke-width="1"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <line x1="200" y1="258" x2="200" y2="263" stroke="#555"/><text x="200" y="278">0</text>
+          <line x1="350" y1="258" x2="350" y2="263" stroke="#555"/><text x="350" y="278">0.5</text>
+          <line x1="500" y1="258" x2="500" y2="263" stroke="#555"/><text x="500" y="278">1.0</text>
+          <line x1="650" y1="258" x2="650" y2="263" stroke="#555"/><text x="650" y="278">1.5</text>
+          <text x="440" y="296">joules drawn by the facility</text>
+        </g>
+      </svg>
+      <figcaption>Figure 8. Top: where datacenter energy is lost on the way to useful work, and which factor of the efficiency formula accounts for each loss. Bottom: facility energy per joule of IT energy at the 2025 industry-average PUE and at Google's fleet PUE; percentages are the overhead's share of total energy.</figcaption>
+    </figure>
+
+    <div class="box example"><span class="box-title">Worked example: what does a PUE of 1.5 waste?</span>
+        <p>At PUE 1.5, the facility draws 1.5 J for every 1 J that reaches the IT equipment. The overhead is 0.5 J, which is $0.5/1.5 = 1/3 \approx 33\%$ of the total energy.</p>
+        <p>At the industry average of 1.54 the overhead is $0.54/1.54 \approx 35\%$; at Google's 1.09 it is $0.09/1.09 \approx 8\%$.</p>
+        <p>The factors multiply. With PUE 1.5 and SPUE 1.5, only $1/(1.5 \times 1.5) \approx 44\%$ of the energy entering the building reaches the components that compute.</p>
+    </div>
+
+    <p>PUE has improved a lot, but unevenly. The industry average (from the Uptime Institute's annual survey) fell from about 2.5 in 2007 to about 2.0 in 2011 and about 1.65 in 2014, then stalled around 1.55 to 1.65 from 2018 to 2025, ending at 1.54. Google's fleet went from about 1.19 in 2009 to about 1.10 by 2018 and 1.09 in 2025. The best operators are near 1.1 while the average has been stuck for years.</p>
+
+    <h3>Where the power goes</h3>
+
+    <p>Within the IT equipment, a breakdown from Barroso et al. shows the compute components dominate the power budget:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Where datacenter power goes (Barroso et al., Chs. 5–6).</caption>
+        <tr><th>Component</th><th class="num">Share</th></tr>
+        <tr><td>CPUs</td><td class="num">61%</td></tr>
+        <tr><td>DRAM</td><td class="num">18%</td></tr>
+        <tr><td>Power overhead</td><td class="num">7%</td></tr>
+        <tr><td>Networking</td><td class="num">5%</td></tr>
+        <tr><td>Miscellaneous</td><td class="num">4%</td></tr>
+        <tr><td>Cooling overhead</td><td class="num">3%</td></tr>
+        <tr><td>Storage</td><td class="num">2%</td></tr>
+    </table></div>
+
+    <p>The lecture pairs this with a second pie chart labeled "Cost". Its categories are server 48 V to point-of-load conversion losses (34%), cooling (18%), UPS and power distribution (14%), ancillary or other (14%), rectifier losses (13%), and air movement (7%).</p>
+
+    <div class="box tip"><span class="box-title">Note on the second pie chart</span><p>Despite its "Cost" label, the categories in that chart (rectifier losses, conversion losses, UPS, cooling, air movement) describe where the <em>overhead energy</em> goes, not where the dollars go. It appears to be the textbook's breakdown of datacenter energy overheads. Read it as "the non-IT energy, by cause" unless told otherwise.</p></div>
+
+    <h3>Utilization and energy proportionality</h3>
+
+    <p>Servers are rarely fully busy. Measured distributions of average CPU utilization show servers spending most of their time between 10% and 50% utilization; a second distribution in the textbook sits higher, mostly between 50% and 85%, but almost never at 100%. Why not run every server flat out? Because interactive services need headroom: as the tail-latency section below shows, latency explodes as a server approaches saturation, and spare capacity is also needed to absorb load spikes and failures.</p>
+
+    <p>Low utilization would not matter much if power fell in proportion to load. It does not. A server is <strong>energy proportional</strong> if its power is proportional to the work it does, $P(u) = u \cdot P_{\text{peak}}$ for utilization $u$. Real servers draw a large share of peak power even when idle.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Stacked bars of server power versus utilization from 0 to 100 percent; CPU portion and other components; dashed line for ideal energy proportionality">
+        <line x1="80" y1="280" x2="670" y2="280" stroke="#555" stroke-width="1.5"/>
+        <line x1="80" y1="280" x2="80" y2="35" stroke="#555" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="72" y="284">0%</text><text x="72" y="224">25%</text><text x="72" y="164">50%</text><text x="72" y="104">75%</text><text x="72" y="44">100%</text>
+        </g>
+        <g stroke="#e6e1da" stroke-width="1">
+          <line x1="80" y1="220" x2="670" y2="220"/><line x1="80" y1="160" x2="670" y2="160"/><line x1="80" y1="100" x2="670" y2="100"/><line x1="80" y1="40" x2="670" y2="40"/>
+        </g>
+        <text x="26" y="160" font-size="12" fill="#333" text-anchor="middle" transform="rotate(-90 26 160)">power (% of peak)</text>
+        <rect x="89.3" y="251.2" width="34" height="28.8" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="89.3" y="215.2" width="34" height="36.0" fill="#f2f2f2" stroke="#888"/>
+        <text x="106.3" y="298" text-anchor="middle" font-size="12" fill="#333">0%</text>
+        <text x="106.3" y="210.2" text-anchor="middle" font-size="11" fill="#333">27</text>
+        <rect x="142.0" y="212.8" width="34" height="67.2" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="142.0" y="167.2" width="34" height="45.6" fill="#f2f2f2" stroke="#888"/>
+        <text x="159.0" y="298" text-anchor="middle" font-size="12" fill="#333">10%</text>
+        <text x="159.0" y="162.2" text-anchor="middle" font-size="11" fill="#333">47</text>
+        <rect x="194.8" y="193.6" width="34" height="86.4" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="194.8" y="143.2" width="34" height="50.4" fill="#f2f2f2" stroke="#888"/>
+        <text x="211.8" y="298" text-anchor="middle" font-size="12" fill="#333">20%</text>
+        <text x="211.8" y="138.2" text-anchor="middle" font-size="11" fill="#333">57</text>
+        <rect x="247.5" y="176.8" width="34" height="103.2" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="247.5" y="124.0" width="34" height="52.8" fill="#f2f2f2" stroke="#888"/>
+        <text x="264.5" y="298" text-anchor="middle" font-size="12" fill="#333">30%</text>
+        <text x="264.5" y="119.0" text-anchor="middle" font-size="11" fill="#333">65</text>
+        <rect x="300.2" y="162.4" width="34" height="117.6" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="300.2" y="104.8" width="34" height="57.6" fill="#f2f2f2" stroke="#888"/>
+        <text x="317.2" y="298" text-anchor="middle" font-size="12" fill="#333">40%</text>
+        <text x="317.2" y="99.8" text-anchor="middle" font-size="11" fill="#333">73</text>
+        <rect x="352.9" y="150.4" width="34" height="129.6" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="352.9" y="90.4" width="34" height="60.0" fill="#f2f2f2" stroke="#888"/>
+        <text x="369.9" y="298" text-anchor="middle" font-size="12" fill="#333">50%</text>
+        <text x="369.9" y="85.4" text-anchor="middle" font-size="11" fill="#333">79</text>
+        <rect x="405.6" y="140.8" width="34" height="139.2" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="405.6" y="78.4" width="34" height="62.4" fill="#f2f2f2" stroke="#888"/>
+        <text x="422.6" y="298" text-anchor="middle" font-size="12" fill="#333">60%</text>
+        <text x="422.6" y="73.4" text-anchor="middle" font-size="11" fill="#333">84</text>
+        <rect x="458.3" y="131.2" width="34" height="148.8" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="458.3" y="66.4" width="34" height="64.8" fill="#f2f2f2" stroke="#888"/>
+        <text x="475.3" y="298" text-anchor="middle" font-size="12" fill="#333">70%</text>
+        <text x="475.3" y="61.4" text-anchor="middle" font-size="11" fill="#333">89</text>
+        <rect x="511.0" y="126.4" width="34" height="153.6" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="511.0" y="56.8" width="34" height="69.6" fill="#f2f2f2" stroke="#888"/>
+        <text x="528.0" y="298" text-anchor="middle" font-size="12" fill="#333">80%</text>
+        <text x="528.0" y="51.8" text-anchor="middle" font-size="11" fill="#333">93</text>
+        <rect x="563.6" y="121.6" width="34" height="158.4" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="563.6" y="52.0" width="34" height="69.6" fill="#f2f2f2" stroke="#888"/>
+        <text x="580.6" y="298" text-anchor="middle" font-size="12" fill="#333">90%</text>
+        <text x="580.6" y="47.0" text-anchor="middle" font-size="11" fill="#333">95</text>
+        <rect x="616.4" y="121.6" width="34" height="158.4" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="616.4" y="52.0" width="34" height="69.6" fill="#f2f2f2" stroke="#888"/>
+        <text x="633.4" y="298" text-anchor="middle" font-size="12" fill="#333">100%</text>
+        <text x="633.4" y="68.0" text-anchor="middle" font-size="11" fill="#333">95</text>
+        <line x1="106.3" y1="280" x2="633.4" y2="40" stroke="#b5523b" stroke-width="1.5" stroke-dasharray="6,4"/>
+        <text x="370" y="322" font-size="12" fill="#333" text-anchor="middle">CPU utilization</text>
+        <g font-size="12" fill="#333">
+          <rect x="680" y="60" width="14" height="14" fill="#e8eef9" stroke="#2a5db0"/><text x="700" y="72">CPU</text>
+          <rect x="680" y="96" width="14" height="14" fill="#f2f2f2" stroke="#888"/><text x="700" y="108">DRAM,</text><text x="700" y="123">disk,</text><text x="700" y="138">other</text>
+          <line x1="678" y1="164" x2="696" y2="164" stroke="#b5523b" stroke-width="1.5" stroke-dasharray="5,3"/><text x="700" y="168">ideal</text>
+        </g>
+      </svg>
+      <figcaption>Figure 9. Server power versus utilization, with values read approximately from the textbook figure. An idle server still draws about 27% of peak power, far above the ideal energy-proportional line. The CPU has become the most proportional component; DRAM, disks and other parts change much less with load.</figcaption>
+    </figure>
+
+    <p>Because servers usually run at 10–50% load, where their power is 47–79% of peak, the energy per unit of work in that range is much worse than at full load. The goal of <strong>energy proportionality</strong> is power proportional to work. CPUs have improved the most toward that goal; DRAM, disks and the remaining components lag.</p>
+
+    <h3>Total cost of ownership</h3>
+
+    <p>The money side of a datacenter is captured by its <strong>total cost of ownership (TCO)</strong>, which combines capital and operating expenses:</p>
+    $$\text{TCO} = \text{CapEx (amortized per year)} + \text{OpEx (per year)}.$$
+    <p><strong>Capital expense (CapEx)</strong> covers the facility (building, power delivery, cooling) and the IT equipment (servers, storage, network). It is amortized over the equipment's life: 10–15 years for buildings and 3–5 years for servers. <strong>Operating expense (OpEx)</strong> covers electricity, maintenance and repairs, and staff. The key metric for a WSC is <strong>performance per TCO dollar, within quality-of-service limits</strong>. The same TCO is the quantity in the ASIC pay-off rule, which is why hyperscalers with huge TCOs find custom chips worthwhile.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="services">Datacenter workloads and service architecture</h2>
+
+    <h3>Batch and interactive workloads</h3>
+
+    <p>Datacenter applications fall into two classes. <strong>Batch</strong> workloads care about throughput: analytics (Hadoop, Spark), ML training, and building recommendations and search indexes. They run in the background. <strong>Interactive</strong> workloads care about latency, especially tail latency: search, mail, maps and social networks, structured anywhere from a single tier to many microservices. Applications are packaged as native processes, containers, or virtual machines (as in Amazon EC2 or Microsoft Azure). By this definition LLM training is a batch workload and LLM inference (serving users) is interactive.</p>
+
+    <h3>Tiered applications</h3>
+
+    <p>A classic interactive service is a three-tier web application such as webmail. A <strong>load balancer</strong> spreads requests over the <strong>first tier</strong>, which does protocol processing and is mostly stateless with some caching. The <strong>second tier</strong> runs the application logic and caches state from the third. The <strong>third tier</strong> stores the data; it is heavily stateful and holds most of the machines. Such a service runs on thousands of machines, stores petabytes, and serves billions of users.</p>
+
+    <p>Tiering has four advantages. Development is simpler, because reliable storage is separated from protocol processing. Tuning is simpler, because each machine has one role and each tier scales out independently. Operation is simpler, because dependencies are explicit and failures can be worked around with replicas. Testing is simpler, because components can be tested separately. The lecture asks about disadvantages without answering; the obvious ones are extra network hops with their RPC and serialization costs (the "datacenter tax" discussed below) and more fan-out, which hurts tail latency.</p>
+
+    <h3>Fan-out: web search</h3>
+
+    <p>Web search shows the extreme of fan-out. A front end passes the query to a root server, which sends it to several parent servers, each of which sends it to many leaf servers. The leaves hold shards of the search index in DRAM and each searches its shard; the parents aggregate their leaves' results and the root aggregates the parents'. One query touches thousands of leaves. That raises an obvious question: if one leaf is slow, the whole query is as slow as that leaf.</p>
+
+    <h3>What internet-scale services look like</h3>
+
+    <p>Internet services share four traits. They have <strong>lots of request parallelism</strong> with little read-write sharing between requests. They have <strong>constant churn</strong>, with new code released weekly or faster. They run on <strong>fairly uniform platforms</strong>, which simplifies scheduling and management. And they <strong>must not go down</strong>, so they carry high-availability guarantees. Compared with the multicore workloads of <a href="06-multicore.html">Chapter 6</a>, where parallelism comes from threads sharing memory within one program, the parallelism here is across independent requests.</p>
+
+    <h3>Performance metrics</h3>
+
+    <p>Two metrics matter. <strong>Throughput</strong>, measured in requests per second (RPS), can be raised by scaling out (adding servers). <strong>Quality of service (QoS)</strong> is the latency of individual requests, measured at the 95th or 99th percentile; scaling out does not necessarily improve it. What matters is the distribution of latencies, not the average. The goal is the most <strong>RPS per \$ within a QoS limit</strong>.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="tail-latency">Tail latency</h2>
+
+    <p>The <strong>tail latency</strong> of a service is the latency of its slowest requests, usually reported as the 95th, 99th or 99.9th percentile (p95, p99, p99.9). Tail latency can be poor even when the average is excellent.</p>
+
+    <h3>Tail latency inside one server</h3>
+
+    <p>A measurement of memcached (an in-memory key-value cache) shows how abruptly the tail can fail. With as many threads as cores plus one, the 95th-percentile latency stays below about 1 ms up to roughly 500,000 queries per second, then jumps to about 6.5 ms at 550,000 and sits at roughly 9–9.7 ms from 600,000 to 1,000,000 queries per second. Over the same range the median stays at a few hundred microseconds, rising to about 1.5 ms only at 1,000,000. Average latency stays low while the 95th percentile explodes, because of interference among requests inside one server.</p>
+
+    <p>Co-location has the same effect. A study of Facebook's DNN-based recommendation models (Gupta et al., HPCA 2020) ran increasing numbers of models on one server. Throughput rises with more co-located models, and the mean latency rises gently from about 0.6 ms to about 2.8 ms. Beyond about 20 co-located models, however, the p99 latency band widens sharply, reaching about 5–6 ms. More models per server raises throughput until p99 latency falls apart.</p>
+
+    <h3>The tail at scale</h3>
+
+    <p>Fan-out turns rare slow responses into common slow requests. Dean and Barroso ("The Tail at Scale," CACM 2013) give the canonical example.</p>
+
+    <div class="box example"><span class="box-title">Worked example: the tail at scale</span>
+        <p>A server is fast 99% of the time, but 1% of its responses take 1 second. A user request fans out to $N$ servers and waits for all of them. What fraction of user requests take at least 1 second?</p>
+        <p>The request is fast only if every server is fast. With independent servers that each answer slowly with probability $p$,</p>
+        $$P(\text{request slow}) = 1 - (1 - p)^N.$$
+        <p>(a) $N = 1$: $1 - 0.99 = 1\%$.</p>
+        <p>(b) $N = 100$: $1 - 0.99^{100} \approx 1 - 0.366 = 0.634$, so about <strong>63%</strong> of user requests are slow. At $N = 200$ the figure is about 87%.</p>
+        <p>(c) Without making servers faster, send redundant requests and use whichever reply arrives first (hedged or tied requests, below).</p>
+    </div>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Plot of fraction of requests taking at least 1 second versus number of servers per request, rising as 1 minus 0.99 to the N, reaching 63 percent at N equals 100">
+        <line x1="80" y1="280" x2="670" y2="280" stroke="#555" stroke-width="1.5"/>
+        <line x1="80" y1="280" x2="80" y2="35" stroke="#555" stroke-width="1.5"/>
+        <g stroke="#e6e1da" stroke-width="1">
+          <line x1="80" y1="232" x2="670" y2="232"/><line x1="80" y1="184" x2="670" y2="184"/><line x1="80" y1="136" x2="670" y2="136"/><line x1="80" y1="88" x2="670" y2="88"/><line x1="80" y1="40" x2="670" y2="40"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="72" y="284">0%</text><text x="72" y="236">20%</text><text x="72" y="188">40%</text><text x="72" y="140">60%</text><text x="72" y="92">80%</text><text x="72" y="44">100%</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="80" y="298">0</text><text x="225" y="298">50</text><text x="370" y="298">100</text><text x="515" y="298">150</text><text x="660" y="298">200</text>
+          <text x="370" y="322">servers per user request (N)</text>
+        </g>
+        <text x="26" y="160" font-size="12" fill="#333" text-anchor="middle" transform="rotate(-90 26 160)">requests taking ≥ 1 s</text>
+        <polyline fill="none" stroke="#b5523b" stroke-width="2.5" points="80.0,280.0 94.5,268.2 109.0,257.1 123.5,246.4 138.0,236.3 152.5,226.7 167.0,217.5 181.5,208.8 196.0,200.6 210.5,192.7 225.0,185.2 239.5,178.1 254.0,171.3 268.5,164.9 283.0,158.8 297.5,152.9 312.0,147.4 326.5,142.1 341.0,137.1 355.5,132.4 370.0,127.8 384.5,123.5 399.0,119.4 413.5,115.6 428.0,111.9 442.5,108.3 457.0,105.0 471.5,101.8 486.0,98.8 500.5,95.9 515.0,93.1 529.5,90.5 544.0,88.1 558.5,85.7 573.0,83.5 587.5,81.3 602.0,79.3 616.5,77.4 631.0,75.6 645.5,73.8 660.0,72.2"/>
+        <line x1="370" y1="280" x2="370" y2="127.8" stroke="#888" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="80" y1="127.8" x2="370" y2="127.8" stroke="#888" stroke-width="1" stroke-dasharray="4,4"/>
+        <circle cx="370" cy="127.8" r="5" fill="#2a5db0"/>
+        <text x="380" y="148" font-size="13" fill="#2a5db0">N = 100 → 63%</text>
+        <circle cx="82" cy="277.6" r="4" fill="#2a5db0"/>
+        <text x="125" y="272" font-size="12" fill="#2a5db0">N = 1 → 1%</text>
+        <text x="560" y="64" font-size="12" fill="#333" text-anchor="middle">N = 200 → 87%</text>
+        <text x="500" y="200" font-size="13" fill="#b5523b">1 − 0.99^N</text>
+      </svg>
+      <figcaption>Figure 10. The tail at scale. If each server is slow 1% of the time and a request waits for all $N$ servers, the fraction of slow requests is $1 - 0.99^N$: 1% for one server but 63% for a fan-out of 100.</figcaption>
+    </figure>
+
+    <div class="box key"><span class="box-title">Key idea</span><p>With large fan-out, the tail latency of individual servers becomes the common-case latency of the service. A 1-in-100 event on one server happens to almost two-thirds of requests that touch 100 servers.</p></div>
+
+    <h3>Why latency varies</h3>
+
+    <p>Dean and Barroso list four sources of latency variability:</p>
+    <ul>
+        <li><strong>Interference</strong>: contention for shared cores, caches, memory bandwidth and the network, plus background daemons, garbage collection (GC) and storage compaction.</li>
+        <li><strong>Heterogeneity</strong>: a fleet mixes several server generations and configurations.</li>
+        <li><strong>Power management</strong>: throttling at the power limit, and the delay of waking from low-power states.</li>
+        <li><strong>Input load</strong>: daily cycles, sudden spikes, and uneven input sizes.</li>
+    </ul>
+
+    <h3>Reducing variability</h3>
+
+    <p>Some variability can be removed at the source. <strong>Service classes</strong> prioritize interactive requests over batch work. <strong>Overprovisioning</strong> keeps headroom, at the cost of lower utilization (one reason servers run at 10–50%). <strong>Avoiding head-of-line blocking</strong> means time-slicing long requests so short ones are not stuck behind them. <strong>Scheduling background work</strong> means running GC and compaction off-peak, or synchronizing it across machines so that it disrupts all of them briefly at once instead of some machine at every moment.</p>
+
+    <h3>Tail-tolerant techniques</h3>
+
+    <p>Variability can never be removed entirely, so large services are built to work around it:</p>
+    <ul>
+        <li><strong>Hedged requests</strong>: send the request to one replica, and if no reply arrives within a short delay (about 10 ms in the example), send a second copy to another replica and use whichever answers first. In Dean and Barroso's measurement this cut the 99.9th-percentile latency from <strong>1,800 ms to 74 ms</strong> while adding only <strong>2% more requests</strong>. The delay is chosen near the high percentiles of normal latency, so only the few slow requests get a second copy.</li>
+        <li><strong>Tied requests</strong>: send the request to two replicas at once, each told about the other; when one starts executing it cancels the other.</li>
+        <li><strong>Micro-partitions</strong>: split data into many more partitions than machines (about 20 per machine), so load can be rebalanced and failed machines recovered in small pieces.</li>
+        <li><strong>Selective replication</strong>: replicate hot data more than the typical 3×, more than 10× for popular data, so its load spreads over more machines.</li>
+        <li><strong>Probation</strong>: stop sending requests to machines that are slow until they recover.</li>
+    </ul>
+    <p>The common theme: work around variability instead of trying to eliminate it.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="reliability">Failures are routine</h2>
+
+    <p>At warehouse scale, hardware fails every day, so the software must expect failure.</p>
+
+    <div class="box example"><span class="box-title">Worked example: availability and failure rates</span>
+        <p>(a) A service targets 99.99% availability ("four nines"). The allowed downtime per year is</p>
+        $$(1 - 0.9999) \times 365 \times 24 \times 60\ \text{min} = 10^{-4} \times 525{,}600\ \text{min} \approx 52.6\ \text{minutes}.$$
+        <p>(b) A cluster has 10,000 servers, each with a mean time between failures (MTBF) of 30 years. The expected number of server failures per day is</p>
+        $$\frac{N}{\text{MTBF}} = \frac{10{,}000}{30 \times 365\ \text{days}} = \frac{10{,}000}{10{,}950} \approx 0.91 \text{ per day},$$
+        <p>about one server failure every day. A service that must stay up 99.99% of the time therefore cannot depend on any single server.</p>
+    </div>
+
+    <p>Experience from Google's clusters (from a 2009 keynote by Jeff Dean) shows the variety of failures in a typical first year of a new cluster:</p>
+
+    <div class="table-wrap"><table>
+        <caption>A typical first year of a new cluster.</caption>
+        <tr><th class="num">Per year</th><th>Event</th><th>Impact</th></tr>
+        <tr><td class="num">~0.5</td><td>Overheating</td><td>most machines off in under 5 minutes; 1–2 days to recover</td></tr>
+        <tr><td class="num">~1</td><td>PDU (power distribution unit) failure</td><td>500–1,000 machines vanish; ~6 hours to come back</td></tr>
+        <tr><td class="num">~20</td><td>Rack failures</td><td>40–80 machines vanish; 1–6 hours to get back</td></tr>
+        <tr><td class="num">~3</td><td>Router failures</td><td>traffic must be pulled immediately, for about an hour</td></tr>
+        <tr><td class="num">~1,000</td><td>Machine failures</td><td>individual servers crash</td></tr>
+        <tr><td class="num">1,000s</td><td>Disk failures</td><td>hard drives die</td></tr>
+    </table></div>
+
+    <p>About 1,000 machine failures a year is roughly 3 per day, the same order as the estimate above. Hardware is not even the main cause of outages. In one Google service over six weeks, the causes of service disruptions were approximately: software 34%, configuration 29%, human error 12%, network 12%, hardware 8.5%, and other 5% (Barroso et al., Fig. 7.1). Configuration and software beat hardware as causes of disruptions.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="wsc-hardware">Datacenter hardware and the datacenter tax</h2>
+
+    <h3>Servers, racks and clusters</h3>
+
+    <p>A WSC is built hierarchically. <strong>Servers</strong> (CPUs, DRAM, disks) are mounted in <strong>racks</strong> of 40 to 80 servers that share an Ethernet top-of-rack switch, and rows of racks form <strong>clusters</strong> connected by cluster switches. Storage is either attached to the compute servers or kept in separate storage systems. Typical components include two-socket servers (for example, two Intel Xeon E5-2600 v2 processors, each with four DDR3 memory channels and 40 lanes of PCIe 3.0, linked by QPI), 10 Gb Ethernet NICs, flash storage cards, JBOD ("just a bunch of disks") arrays, and low-latency 10 GbE switches.</p>
+
+    <p>Operators keep the number of server configurations small and reuse each across many services. Facebook's server types around 2013 illustrate this:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Facebook server types, c. 2013 (type II not shown in the lecture).</caption>
+        <tr><th></th><th>I: Web</th><th>III: Database</th><th>IV: Hadoop</th><th>V: Haystack</th><th>VI: Feed</th></tr>
+        <tr><td>CPU</td><td>High, 2× E5-2670</td><td>High, 2× E5-2660</td><td>High, 2× E5-2660</td><td>Low, 1× E5-2660</td><td>High, 2× E5-2660</td></tr>
+        <tr><td>Memory</td><td>Low, 16 GB</td><td>High, 144 GB</td><td>Medium, 64 GB</td><td>Med-high, 96 GB</td><td>High, 144 GB</td></tr>
+        <tr><td>Disk</td><td>Low, 250 GB</td><td>High IOPS, 3.2 TB flash</td><td>High, 15× 4 TB SATA</td><td>High, 30× 4 TB SATA</td><td>2 TB SATA + 1.6 TB flash</td></tr>
+        <tr><td>Services</td><td>Web, chat</td><td>Database</td><td>Hadoop</td><td>Photos, video</td><td>Feed, search, ads</td></tr>
+    </table></div>
+
+    <p>Each type has a similar power budget, which simplifies power and cooling planning.</p>
+
+    <h3>Profiling a warehouse-scale computer</h3>
+
+    <p>Where should an architect start optimizing a WSC? Kanev et al. ("Profiling a Warehouse-Scale Computer," ISCA 2015) measured more than 20,000 Google servers in production and found four things.</p>
+
+    <p>First, there is <strong>no "killer application."</strong> The hottest single binary accounts for only 9.9% of cycles, and the top 50 binaries together cover only about 60%. Second, <strong>workload diversity was growing</strong>: over about three years the share of cycles in the top 50 binaries fell from about 75% to about 60%, a trend of −4.97% per year ($R^2 = 0.67$). No single hot loop is worth a custom chip.</p>
+
+    <p>Third, <strong>datacenter code stalls a lot</strong>. A top-down breakdown of pipeline slots (into retiring, front-end bound, bad speculation and back-end bound) shows WSC applications such as ads, bigtable, gmail, indexing, search and video retiring only about 10–20% of slots, so IPC is low. They also show large front-end stalls, roughly 15–30% of slots, because their code footprints are huge and overflow the instruction cache. SPEC CPU2006 benchmarks do not show this combination: perlbench, for example, retires about 35% of slots with smaller front-end stalls. Benchmarks such as SPEC are therefore a poor guide to WSC microarchitecture.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span><p>This is the same top-down methodology (retiring, front-end bound, bad speculation, back-end bound) used to profile the lab workloads, for example in <a href="labs.html#lab1">Lab 1</a>. Comparing your lab profiles with the WSC numbers shows how unusual front-end-bound datacenter code is.</p></div>
+
+    <p>Fourth, there is a <strong>datacenter tax</strong>: <strong>22–27% of all cycles</strong> go to common overheads shared by nearly every service, namely remote procedure calls (RPC), protocol buffer serialization (protobuf), hashing, compression, memory movement (memmove) and memory allocation. Compression alone is about 5–6% of cycles in the profile.</p>
+
+    <h3>Accelerating the tax</h3>
+
+    <p>Because the tax is common to all services, it is a better target for specialized hardware than any one application. Several later papers proposed exactly that:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Datacenter-tax components and proposed hardware.</caption>
+        <tr><th>Overhead</th><th>Measured at Google</th><th>Proposed hardware (paper)</th></tr>
+        <tr><td>Remote procedure calls</td><td>~7.1% of all cycles</td><td>RPC characterization: latency tax 2% on average, up to 96% at p90 (Seemakhupt et al., SOSP 2023)</td></tr>
+        <tr><td>(De)compression</td><td>2.9% of fleet cycles</td><td>CDPU: 10–16× faster than a Xeon core (Karandikar et al., ISCA 2023)</td></tr>
+        <tr><td>Memory allocation</td><td>~7% of cycles</td><td>Mallacc: up to 50% lower malloc latency in under 1500 µm² (Kanev et al., ASPLOS 2017)</td></tr>
+        <tr><td>Front-end stalls</td><td>13.8% of potential lost (web search)</td><td>AsmDB: up to 96% fewer I-cache misses, simulated (Ayers et al., ISCA 2019)</td></tr>
+    </table></div>
+
+    <p>Each win is small per server, but small per-server wins multiplied by millions of servers are real money, which brings the argument back to TCO.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="ai-datacenters">AI datacenters: power and the grid</h2>
+
+    <p>AI is changing datacenters most visibly through electricity. US datacenters used <strong>4.4% of US electricity in 2023</strong> (176 TWh), and that share is projected to reach <strong>6.7–12% by 2028</strong> (325–580 TWh), according to the Lawrence Berkeley National Laboratory's 2024 report. Globally, the International Energy Agency's base case has datacenter use rising from 415 TWh in 2024 to 945 TWh in 2030. Energy is now a first-order design constraint, from chips to the grid.</p>
+
+    <p>The change is concentrated in the racks. A typical rack in 2025 drew about <strong>9 kW</strong> (survey average). An NVIDIA GB200 NVL72 rack, the 72-GPU system from <a href="08-gpus-cuda.html">Chapter 8</a>, draws about <strong>132 kW</strong> in its reference design, roughly 15 times more. Air cooling cannot remove about 130 kW from one rack, so these racks need liquid cooling and new power distribution. The building has to be redesigned around the rack.</p>
+
+    <p>Datacenters are also becoming participants in the power grid. When the grid faces peak demand it can ask a datacenter to reduce load. Batch ML work, such as training, can be delayed or shifted in time; interactive serving cannot. In 2025 Google announced demand-response agreements with utilities that specifically target ML workloads. This is the batch/interactive distinction from earlier in the chapter, applied to electricity: a training job can pause for an hour, a search query cannot.</p>
+
+    <!-- ===================================================== -->
+    <h2 id="cross-stack">A cross-stack view</h2>
+
+    <p>The course closes by placing these ideas on the full computing stack. Every layer now participates in efficiency:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Cross-stack themes and examples.</caption>
+        <tr><th>Layer</th><th>Theme</th><th>Example</th></tr>
+        <tr><td>Applications</td><td>whole-system design for AR glasses and VR headsets</td><td>Meta Quest 3 (Snapdragon XR2 Gen 2) and Ray-Ban Meta glasses (Snapdragon AR1 Gen 1), plus custom display and compute co-processors</td></tr>
+        <tr><td>Algorithms and PL</td><td>co-design ML models with hardware</td><td>MLIR-based co-design tools (Union)</td></tr>
+        <tr><td>Operating system</td><td>share GPUs well; manage KV-cache memory with paging</td><td>LithOS, PagedAttention (vLLM), Grace Hopper</td></tr>
+        <tr><td>Compiler</td><td>one infrastructure for many accelerators</td><td>MLIR</td></tr>
+        <tr><td>ISA</td><td>domain-specific instructions (matrix, AVX)</td><td>Tesla Dojo</td></tr>
+        <tr><td>Microarchitecture</td><td>specialized cores</td><td>Dojo, TPU, GPUs</td></tr>
+        <tr><td>Circuits</td><td>data movement costs more than math</td><td>Eyeriss energy hierarchy</td></tr>
+        <tr><td>Devices and technology</td><td>processing-in-memory, new memories, chiplets</td><td>LPDDR-PIM, NVMExplorer, 2.5D/3D integration</td></tr>
+    </table></div>
+
+    <h3>Applications: AR and VR devices</h3>
+    <p>AR glasses and VR headsets must fit compute, cameras and displays into a tiny power and thermal budget. The Meta Quest 3 uses a Snapdragon XR2 Gen 2 and the Ray-Ban Meta glasses a Snapdragon AR1 Gen 1. Meta has also designed custom chips such as a display processor (reprojection, display corrections, large on-die SRAMs, co-packaged with the display) and a compute co-processor (computer vision for tracking and depth, an ML engine, audio, video compression, large on-die SRAM) in a 5 nm process. Designing such devices means designing the whole system at once.</p>
+
+    <h3>ISA and microarchitecture: Tesla Dojo</h3>
+    <p>Tesla's Dojo (Talpes et al., Hot Chips 2022) was a custom core built for one job, training, from the ISA to the network. Each node had 1.25 MB of SRAM and no caches, 8-wide decode with 4-way simultaneous multithreading (SMT), and 8×8×4 matrix units, with a network-on-chip router linking nodes. Tesla disbanded the Dojo team in August 2025, a reminder of how risky custom silicon is.</p>
+
+    <h3>Compilers: one infrastructure, many chips</h3>
+    <p>MLIR (Lattner et al., CGO 2021, originally subtitled "for the End of Moore's Law") is a reusable, extensible intermediate-representation infrastructure for building domain-specific compilers, so each new accelerator does not need a compiler written from scratch. Union (Jeong et al., PACT 2021) uses MLIR as the glue between workloads, mappers (which decide how to schedule a tensor operation on an accelerator) and accelerator cost models, enabling hardware-software co-design. This extends the DSL idea from earlier: compilers do the "right tool for the job" mapping.</p>
+
+    <h3>Operating systems: sharing accelerators</h3>
+    <p>GPUs are expensive, so sharing them well is an OS problem. LithOS (Coppock et al., SOSP 2025) provides fine-grained GPU sharing and reports 13× lower inference tail latency than NVIDIA's MPS (Multi-Process Service). PagedAttention, the core of the vLLM serving system (Kwon et al., SOSP 2023), applies virtual-memory paging (<a href="05-vm-dram.html">Chapter 5</a>) to the KV cache of LLM inference, avoiding fragmentation and raising serving throughput 2–4×. NVIDIA's Grace Hopper superchip goes further, giving the CPU and GPU one page table over coherent memory: a Grace CPU with LPDDR5X and a Hopper GPU with HBM3 joined by a 900 GB/s NVLink chip-to-chip link.</p>
+
+    <h3>Circuits: data movement costs most</h3>
+    <p>The Eyeriss DNN accelerator (Chen, Emer and Sze, ISCA 2016) quantified the energy of fetching the data for one MAC operation from each level of its memory hierarchy, normalized to the ALU operation itself:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Normalized energy to fetch data for one MAC in Eyeriss.</caption>
+        <tr><th>Data source</th><th>Size</th><th class="num">Normalized energy</th></tr>
+        <tr><td>ALU operation (reference)</td><td>—</td><td class="num">1×</td></tr>
+        <tr><td>Register file in the PE</td><td>0.5–1.0 kB</td><td class="num">1×</td></tr>
+        <tr><td>Neighboring PE over the network-on-chip</td><td>200–1000 PEs</td><td class="num">2×</td></tr>
+        <tr><td>Global buffer</td><td>100–500 kB</td><td class="num">6×</td></tr>
+        <tr><td>DRAM</td><td>—</td><td class="num">200×</td></tr>
+    </table></div>
+    <p>A DRAM access costs about 200 times an ALU operation, which is why accelerators are designed around reuse in register files and local buffers. Memory vendors respond with a "computing coupled" memory hierarchy that adds compute at each level: HBM-PIM for extreme bandwidth, LPDDR-PIM for high capacity and bandwidth at low power, and CXL-attached memory with near-memory processing (CXL-PNM) for extreme capacity at moderate cost.</p>
+
+    <h3>Devices: processing-in-memory, new memories, chiplets</h3>
+    <p><strong>Processing-in-memory (PIM)</strong> moves computation into the memory chip so data need not travel to the processor. Samsung's LPDDR-PIM (Hot Chips 2023) places a PIM unit next to every DRAM bank (maximum performance) or every two banks (moderate area overhead). Each unit has a 256-bit SIMD floating-point unit and about 640 bytes of registers (instruction, vector and scalar register files) and supports FP16 multiplication, FP32 accumulation and int8 arithmetic. <strong>New memories</strong>: NVMExplorer (Pentecost et al., HPCA 2022) is a cross-stack framework for comparing embedded non-volatile memory technologies. <strong>Chiplets</strong> build a system from several smaller dies: in 2.5D integration dies sit side by side on a silicon interposer connected by micro-bumps, and in 3D integration dies are stacked and connected by through-silicon vias (TSVs).</p>
+
+    <!-- ===================================================== -->
+    <h2 id="summary">Summary</h2>
+    <ul>
+        <li>On a CPU only about 6% of instruction energy is arithmetic; instruction supply (42%), data supply (28%) and clock/control (24%) are the cost of programmability. A DRAM access costs about 60× an FP operation (200× an ALU op in Eyeriss), so moving less data matters as much as specializing.</li>
+        <li>The spectrum CPU → GPU → FPGA → ASIC trades flexibility for efficiency: roughly 1×, ~10× and 100–1000× perf/W, but only for stable, data-parallel, compute-bound workloads. Real chips (GPUs with tensor cores and TMA, Apple's M4, Anton) mix general and specialized units.</li>
+        <li>FPGAs implement logic with $k$-input LUTs ($2^k$ SRAM bits feeding a mux), flip-flops and programmable routing. Catapult gave Bing 95% more throughput per server at the same latency.</li>
+        <li>Chip cost is $\text{NRE} + N \cdot \text{RE}$; a 5 nm design costs about \$540M, verification takes about 53% of the schedule, and only 14% of projects get working first silicon.</li>
+        <li>An ASIC pays off when $k \ge r/(r-1)$ with $r = \text{TCO}/\text{NRE}$ ($r = 2 \Rightarrow k \ge 2$; $r = 1.25 \Rightarrow k \ge 5$). Two-for-two rule: TCO above 2× NRE and more than 2× improvement.</li>
+        <li>ML suits specialization: few kernels ($y = Wx$), regular parallelism, low precision. TPU v1 is a 256×256 8-bit systolic array (92 TOPS at 700 MHz) with 28 MiB on chip and 34 GB/s DRAM; control takes 2% of the die.</li>
+        <li>TPU v1's ridge is 1350 MACs per weight byte; MLPs and LSTMs (90% of its workload) are memory bound. At a 7 ms p99 limit it runs at 80% of peak versus 37% for the GPU. Later TPUs and every hyperscaler accelerator add memory bandwidth and interconnect.</li>
+        <li>DSLs and compilers (torch.compile, Triton, XLA, MLIR) handle the mapping of programs onto heterogeneous hardware.</li>
+        <li>A datacenter is a warehouse-scale computer. Efficiency $= \frac{1}{\text{PUE}} \cdot \frac{1}{\text{SPUE}} \cdot \frac{\text{computation}}{\text{IT energy}}$; industry PUE is 1.54, Google's 1.09.</li>
+        <li>Servers run at 10–50% utilization and are not energy proportional (about 27% of peak power at idle). TCO = amortized CapEx + OpEx; optimize performance per TCO dollar within QoS.</li>
+        <li>Interactive services are judged by tail latency. Fan-out makes the tail common: $1 - 0.99^{100} \approx 63\%$. Hedged requests cut p99.9 from 1,800 ms to 74 ms for 2% extra load.</li>
+        <li>Failures are routine (about one server per day per 10,000 servers); configuration and software cause more outages than hardware.</li>
+        <li>WSC code has no killer app, low IPC and large front-end stalls, and spends 22–27% of cycles on the datacenter tax, a good accelerator target.</li>
+        <li>AI is driving datacenter electricity (4.4% of US use in 2023, projected 6.7–12% by 2028) and rack power (9 kW to 132 kW), forcing liquid cooling and grid-aware scheduling.</li>
+    </ul>
+
+    <!-- ===================================================== -->
+    <h2 id="practice">Practice questions</h2>
+
+    <details class="qa"><summary>A CPU executes an instruction and only one of nine pipeline activities is arithmetic. Roughly what fraction of the instruction's energy goes to the arithmetic, and where does the rest go?</summary>
+        <p>About 6%. Dally et al. measured instruction supply at 42%, data supply at 28% and clock plus control at 24%. The roughly 94% overhead is the cost of being programmable, which is what specialization removes by issuing fewer, larger operations and keeping data close to the arithmetic.</p></details>
+
+    <details class="qa"><summary>How many SRAM bits does a 4-input LUT need, and how many distinct functions can it implement?</summary>
+        <p>A $k$-input LUT stores one bit per input combination, so a 4-input LUT needs $2^4 = 16$ bits. Each of the 16 bits can be 0 or 1 independently, so it can implement $2^{16} = 65{,}536$ different Boolean functions of 4 inputs.</p></details>
+
+    <details class="qa"><summary>A chip has NRE of \$100M and RE of \$50 per chip. What is the cost per chip at 100,000 units and at 10 million units?</summary>
+        <p>Cost per chip $= \text{NRE}/N + \text{RE}$. At $N = 10^5$: $\$100\text{M}/10^5 + \$50 = \$1000 + \$50 = \$1050$. At $N = 10^7$: $\$10 + \$50 = \$60$. Cost per chip approaches RE as volume grows, so high NRE only makes sense at high volume.</p></details>
+
+    <details class="qa"><summary>Derive the condition for an ASIC to pay off, and find the minimum TCO improvement k when the workload's lifetime TCO is 1.5 times the NRE.</summary>
+        <p>With the ASIC the workload costs $\text{TCO}/k$, saving $\text{TCO}(1 - 1/k)$. Requiring savings $\ge$ NRE and dividing by NRE gives $r(1 - 1/k) \ge 1$, i.e. $k \ge r/(r-1)$ with $r = \text{TCO}/\text{NRE}$. For $r = 1.5$: $k \ge 1.5/0.5 = 3$. The ASIC must make the workload three times cheaper to run.</p></details>
+
+    <details class="qa"><summary>A company's fleet TCO for a workload is 4 times the NRE of a proposed ASIC that would improve TCO by 1.5×. Does the ASIC pay off? Does it satisfy the two-for-two rule?</summary>
+        <p>With $r = 4$, the requirement is $k \ge 4/3 \approx 1.33$. The ASIC offers $k = 1.5 \ge 1.33$, so it pays off: savings are $4 \cdot \text{NRE} \cdot (1 - 1/1.5) = 1.33 \cdot \text{NRE}$. It does not satisfy the two-for-two rule, because $k = 1.5 \lt 2$. The rule is a conservative shortcut, not the exact condition.</p></details>
+
+    <details class="qa"><summary>Verify TPU v1's 92 TOPS peak from its array size and clock, and explain why its roofline ridge is 1350 rather than 92 TOPS ÷ 34 GB/s.</summary>
+        <p>$256 \times 256 = 65{,}536$ MACs at 700 MHz gives $4.59 \times 10^{13}$ MACs/s; at two operations per MAC that is about 92 TOPS. Dividing 92 TOPS by 34 GB/s gives about 2700 ops/byte. The published ridge of 1350 counts one MAC as one operation: $4.59 \times 10^{13} / 3.4 \times 10^{10} \approx 1350$ MACs per weight byte.</p></details>
+
+    <details class="qa"><summary>A new inference model on TPU v1 performs 500 MACs per byte of weights. Is it memory or compute bound, and roughly what performance can it reach?</summary>
+        <p>It is memory bound, since 500 &lt; 1350. Attainable performance is bandwidth times intensity: $34\,\text{GB/s} \times 500 = 1.7 \times 10^{13}$ MACs/s, or about 34 TOPS counting two ops per MAC. That is about 37% of the 92 TOPS peak.</p></details>
+
+    <details class="qa"><summary>Why did the TPU run MLP0 at batch 200 rather than 250, and what fraction of its peak did it reach compared with the GPU?</summary>
+        <p>MLP0 had a 7 ms 99th-percentile latency limit. Batch 250 gives the TPU's maximum throughput (280,000 inferences/s) but takes 10 ms, violating the limit. Batch 200 takes 7.0 ms and delivers 225,000 inferences/s, which is $225{,}000/280{,}000 \approx 80\%$ of peak. The GPU could only use batch 16 under the limit and reached 37% of its peak (13,461 inferences/s).</p></details>
+
+    <details class="qa"><summary>A datacenter draws 15 MW in total while its IT equipment uses 10 MW. What is its PUE, and what fraction of its energy is overhead? If its servers have SPUE 1.2, what fraction of the facility's energy reaches the computing components?</summary>
+        <p>$\text{PUE} = 15/10 = 1.5$. Overhead is $5/15 = 33\%$ of total energy. The fraction reaching components is $1/(\text{PUE} \times \text{SPUE}) = 1/(1.5 \times 1.2) = 1/1.8 \approx 56\%$.</p></details>
+
+    <details class="qa"><summary>A server draws 27% of peak power when idle and 79% at 50% utilization. Compared with an ideal energy-proportional server, how much more energy per unit of work does it use at 50% load?</summary>
+        <p>An ideal energy-proportional server would draw 50% of peak at 50% utilization. The real server draws 79%, so it uses $79/50 \approx 1.58$ times as much energy for the same work, about 58% more. At 10% load (47% versus 10% of peak) the ratio is 4.7, which is why low utilization is so costly.</p></details>
+
+    <details class="qa"><summary>Each leaf server is slow 1% of the time. What fraction of queries are slow for fan-outs of 10, 100 and 1000 leaves? What fan-out keeps slow queries below 10%?</summary>
+        <p>$P = 1 - 0.99^N$. For $N = 10$: $1 - 0.904 = 9.6\%$. For $N = 100$: about 63%. For $N = 1000$: $1 - 0.99^{1000} \approx 1 - 4.3\times10^{-5}$, essentially 100%. For below 10% we need $0.99^N \gt 0.9$, i.e. $N \lt \ln 0.9 / \ln 0.99 \approx 10.5$, so at most 10 leaves.</p></details>
+
+    <details class="qa"><summary>Explain how a hedged request works and why it adds only a few percent of extra load.</summary>
+        <p>The client sends the request to one replica. If no reply arrives within a short delay (about 10 ms in Dean and Barroso's example, near the high percentiles of normal latency), it sends a second copy to another replica and uses whichever answer arrives first. Since most requests finish before the delay, only the slow few trigger a second copy: in the example p99.9 latency fell from 1,800 ms to 74 ms while total requests rose by only 2%.</p></details>
+
+    <details class="qa"><summary>A service needs 99.9% availability. How much downtime per year does that allow? A cluster has 50,000 servers with a 25-year MTBF; how many server failures per day should it expect?</summary>
+        <p>Downtime $= 10^{-3} \times 525{,}600$ min $\approx 526$ min, about 8.8 hours per year. Failures per day $= 50{,}000 / (25 \times 365) = 50{,}000 / 9{,}125 \approx 5.5$. The software must tolerate several server failures every day.</p></details>
+
+    <details class="qa"><summary>Kanev et al. found no killer application in Google's fleet. Why does that argue for accelerating the "datacenter tax" instead of one application?</summary>
+        <p>The hottest binary is only 9.9% of cycles and the top 50 only about 60%, with diversity growing about 5% per year, so an accelerator for any single application helps a small and shrinking slice of the fleet. The datacenter tax (RPC, protobuf, hashing, compression, memmove, allocation) is 22–27% of all cycles and common to almost every service. By Amdahl's law an accelerator for it can help the whole fleet, and small per-server gains multiplied by millions of servers reduce TCO significantly.</p></details>
+
+    <details class="qa"><summary>Why do AI racks need liquid cooling, and which datacenter workloads can respond to a grid's request to reduce load?</summary>
+        <p>A GB200 NVL72 rack draws about 132 kW, roughly 15 times a typical 9 kW rack, and air cooling cannot remove about 130 kW from one rack. For grid demand response, batch work such as ML training and analytics can be delayed or shifted, while interactive work such as search or LLM inference must keep meeting its latency targets and cannot pause.</p></details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+      <h4>Problem 1: Does the ASIC pay off?</h4>
+      <p>A cloud company runs a workload whose lifetime cost on today's hardware (TCO) is \$240M. A proposed ASIC has a one-time design cost (NRE) of \$80M. Use the model of <a href="#payoff">When does an ASIC pay off?</a>, where the ASIC cuts the workload's cost by a factor $k$.</p>
+      <ol type="a">
+        <li>Compute $r = \text{TCO}/\text{NRE}$ and the smallest $k$ that pays off. The design team promises $k = 2.5$. Does it pay off, and what is the net saving? Does it meet the two-for-two rule?</li>
+        <li>The first silicon turns out to be only 1.3 times better. Does it still pay off? What lifetime TCO would make a 1.3 times chip break even?</li>
+        <li>Open-source design flows cut the NRE to \$50M. Does the 1.3 times chip pay off now?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $r = 240/80 = 3$, and $k \ge r/(r-1) = 3/2 = 1.5$. With $k = 2.5$ the workload costs $240/2.5 = \$96\text{M}$, so the savings are $240 - 96 = \$144\text{M}$, which covers the \$80M NRE with a net saving of \$64M. The two-for-two rule holds as well: $r = 3 \gt 2$ and $k = 2.5 \gt 2$.</p>
+        <p><strong>(b)</strong> With $k = 1.3$ the savings are $240\,(1 - 1/1.3) \approx \$55.4\text{M}$, which is less than \$80M, so the ASIC loses about \$24.6M. (The requirement was $k \ge 1.5$.) Break-even needs $\text{TCO}\,(1 - 1/1.3) = 80$, so $\text{TCO} = 80/0.2308 \approx \$346.7\text{M}$, that is $r = 4.33$; check: $4.33/3.33 = 1.3$.</p>
+        <p><strong>(c)</strong> Now $r = 240/50 = 4.8$ and $k \ge 4.8/3.8 \approx 1.26$. Since $1.3 \ge 1.26$, it pays off: savings \$55.4M minus NRE \$50M leave a net of about \$5.4M. Lowering NRE raises $r$ and lowers the required improvement.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Reading "1.3 times better" as a 30% saving. A factor $k$ means the new cost is $\text{TCO}/k$, so the saving is $1 - 1/k = 23\%$, not 30%.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 2: PUE before and after a cooling upgrade</h4>
+      <p>A datacenter's IT equipment draws 8 MW and the whole facility draws 12.8 MW. Of the 4.8 MW of overhead, cooling takes 3.6 MW and power distribution, lighting and other loads take 1.2 MW. See <a href="#efficiency">Energy efficiency and cost</a>.</p>
+      <ol type="a">
+        <li>Compute the PUE and the fraction of the facility's energy that reaches the IT equipment.</li>
+        <li>A new cooling design cuts cooling power by 60%. Compute the new PUE, the new IT fraction, the power saved, and the yearly energy saved (8760 hours) and its value at \$70 per MWh.</li>
+        <li>The servers have SPUE 1.25. What fraction of the facility's energy reaches the computing components before and after?</li>
+        <li>Could cooling improvements alone take this facility to a PUE of 1.0?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $\text{PUE} = 12.8/8 = 1.6$. The IT fraction is $8/12.8 = 62.5\%$, and the overhead is $4.8/12.8 = 37.5\%$ of the energy.</p>
+        <p><strong>(b)</strong> Cooling drops to $0.4\cdot 3.6 = 1.44$ MW. The facility draws $8 + 1.2 + 1.44 = 10.64$ MW, so $\text{PUE} = 10.64/8 = 1.33$ and the IT fraction is $8/10.64 \approx 75.2\%$. The saving is $12.8 - 10.64 = 2.16$ MW. Over a year that is $2.16\cdot 8760 = 18{,}921.6$ MWh, worth $18{,}921.6\cdot 70 \approx \$1.32\text{M}$ per year.</p>
+        <p><strong>(c)</strong> The fraction reaching the components is $1/(\text{PUE}\cdot\text{SPUE})$. Before: $1/(1.6\cdot 1.25) = 50\%$. After: $1/(1.33\cdot 1.25) \approx 60.2\%$.</p>
+        <p><strong>(d)</strong> No. Even if cooling used no power, the other 1.2 MW of overhead remains and $\text{PUE} = (8 + 1.2)/8 = 1.15$. A PUE of 1 would mean every joule reaches the IT equipment, so power distribution and the other loads also have to shrink (Google's fleet, at 1.09, has about 8% overhead).</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Computing overhead as a fraction of IT energy ($0.6$) instead of total energy. At PUE 1.6 the overhead is $0.6/1.6 = 37.5\%$ of what the facility draws.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 3: How far from energy proportional?</h4>
+      <p>A server draws 120 W idle and 400 W at 100% utilization, and its power rises linearly with utilization in between. See <a href="#efficiency">Utilization and energy proportionality</a>.</p>
+      <p>Fill in the table (the first row is done). "Ideal" is the power of an energy-proportional server with the same peak, and "work per joule" is the work done per joule relative to the same server at 100% utilization.</p>
+      <div class="table-wrap"><table>
+        <tr><th class="num">Utilization</th><th class="num">Real power (W)</th><th class="num">Ideal power (W)</th><th class="num">Real / ideal</th><th class="num">Work per joule</th></tr>
+        <tr><td class="num">10%</td><td class="num">148</td><td class="num">40</td><td class="num">3.7</td><td class="num">27%</td></tr>
+        <tr><td class="num">30%</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+        <tr><td class="num">50%</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+        <tr><td class="num">100%</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+      </table></div>
+      <ol type="a">
+        <li>Fill in the table.</li>
+        <li>A cluster of 100 such servers averages 30% utilization. Compare its power with the ideal. Then consolidate the same work onto the fewest servers that stay at or below 60% utilization and switch the rest off. What is the new power?</li>
+        <li>Why not consolidate onto servers running at 100%?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $P(u) = 120 + 280u$ and the ideal is $400u$. Work per joule is $(u/P)\big/(1/400) = 400u/P$.</p>
+        <div class="table-wrap"><table>
+          <tr><th class="num">Utilization</th><th class="num">Real power (W)</th><th class="num">Ideal power (W)</th><th class="num">Real / ideal</th><th class="num">Work per joule</th></tr>
+          <tr><td class="num">10%</td><td class="num">148</td><td class="num">40</td><td class="num">3.7</td><td class="num">27%</td></tr>
+          <tr><td class="num">30%</td><td class="num">204</td><td class="num">120</td><td class="num">1.7</td><td class="num">58.8%</td></tr>
+          <tr><td class="num">50%</td><td class="num">260</td><td class="num">200</td><td class="num">1.3</td><td class="num">76.9%</td></tr>
+          <tr><td class="num">100%</td><td class="num">400</td><td class="num">400</td><td class="num">1.0</td><td class="num">100%</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> The 100 servers draw $100\cdot 204 = 20.4$ kW, against an ideal $100\cdot 120 = 12$ kW, so 70% more. The work equals 30 fully busy servers. At 60% utilization each server carries 0.6 of a server's work, so $30/0.6 = 50$ servers are needed. Each draws $120 + 280\cdot 0.6 = 288$ W, so the total is $50\cdot 288 = 14.4$ kW, which saves 6 kW (29%) and is only 20% above the ideal.</p>
+        <p><strong>(c)</strong> Servers need headroom: latency of interactive services explodes near saturation, and spare capacity absorbs load spikes and failures. This is why real servers sit at 10 to 50% utilization, and why a flat idle power is so costly.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Saying the server "uses 30% of its power at 30% load". Idle power is the offset: at 30% load this server still draws 51% of peak (204 of 400 W).</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 4: Tail latency with fan-out and hedging</h4>
+      <p>A search query is sent to $N$ leaf servers and finishes only when all of them reply. Each leaf is slow (at least 1 second) independently on 0.5% of requests. See <a href="#tail-latency">Tail latency</a>.</p>
+      <ol type="a">
+        <li>What fraction of queries are slow for $N = 20$ and $N = 200$? What is the smallest $N$ for which at least half of the queries are slow?</li>
+        <li>The service sends a hedged request: after a short delay it sends a second copy to another replica, and uses the first reply. Suppose a query is slow only if both the original and the hedge are slow, independently. What fraction of queries is slow at $N = 200$?</li>
+        <li>If the hedge delay is set at the 98th percentile of normal latency, how much extra load does hedging add, and why is that acceptable?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $P(\text{slow}) = 1 - 0.995^N$. For $N = 20$: $1 - 0.995^{20} \approx 9.5\%$. For $N = 200$: $1 - 0.995^{200} \approx 63.3\%$. For one half we need $0.995^N \le 0.5$, so $N \ge \ln 0.5/\ln 0.995 \approx 138.3$, hence $N = 139$ ($1 - 0.995^{139} = 50.2\%$, while $N = 138$ gives 49.9%).</p>
+        <p><strong>(b)</strong> A leaf's reply is slow only if both copies are slow: $p' = 0.005^2 = 2.5\times 10^{-5}$. Then $1 - (1 - 2.5\times 10^{-5})^{200} \approx 0.50\%$, about 127 times fewer slow queries than the 63.3% without hedging.</p>
+        <p><strong>(c)</strong> Only requests that are still unanswered at the 98th percentile get a second copy, which is 2% of requests, so the load rises by about 2%. That is a small price for removing most of the tail, and it matches the measured result of Dean and Barroso (p99.9 from 1,800 ms to 74 ms for 2% more requests).</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Estimating the slow fraction as $N\cdot p = 200\cdot 0.5\% = 100\%$. That sum overcounts queries with two or more slow leaves; the correct probability of at least one slow leaf is $1 - (1-p)^N = 63\%$.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 5: Failures and availability of a fleet</h4>
+      <p>A fleet has 25,000 servers, each with a mean time between failures (MTBF) of 20 years. See <a href="#reliability">Failures are routine</a>.</p>
+      <ol type="a">
+        <li>How many server failures per day and per year should the fleet expect?</li>
+        <li>Each failed server takes 6 hours to repair. On average, how many servers are down at any moment, and what is the availability of one server?</li>
+        <li>A service needs four nines (99.99%). How much downtime per year is that? A single server is 99.9% available. How much downtime per year does one server have, and what do two independent replicas give?</li>
+        <li>Why is the real availability of two replicas lower than the independent calculation, and what should the operator do about it?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Rate $= N/\text{MTBF} = 25{,}000/(20\cdot 365) = 25{,}000/7300 \approx 3.4$ failures per day, or $25{,}000/20 = 1250$ per year.</p>
+        <p><strong>(b)</strong> By Little's law the number down is the rate times the repair time: $3.42\ \text{per day}\times 0.25\ \text{day} \approx 0.86$ servers. That is $0.86/25{,}000 = 3.4\times 10^{-5}$ of the fleet, so one server is $1 - 3.4\times 10^{-5} \approx 99.997\%$ available.</p>
+        <p><strong>(c)</strong> Four nines allow $10^{-4}\cdot 525{,}600 \approx 52.6$ minutes per year. One server at 99.9% is down $10^{-3}\cdot 525{,}600 = 525.6$ minutes (8.8 hours). Two independent replicas are both down with probability $(10^{-3})^2 = 10^{-6}$, so availability is 99.9999% and downtime is $0.5256$ minutes, about 31.5 seconds per year, which meets the target.</p>
+        <p><strong>(d)</strong> Failures are not independent. A rack failure takes 40 to 80 machines, a PDU failure 500 to 1,000, and software and configuration errors, which caused 34% + 29% = 63% of the disruptions in the chapter's measurement, hit every replica of a service at once. The operator should place replicas in different racks and power domains, and roll out new code and configuration to a few replicas at a time, so that one mistake cannot take down all of them.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Multiplying availabilities of replicas as if all of them had to be up. A replicated service is down only when all replicas are down: multiply the <em>unavailabilities</em> ($10^{-3}\cdot 10^{-3}$), not the availabilities.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 6: A TPU-style accelerator, roofline and batching</h4>
+      <p>A small inference accelerator has a $128\times 128$ array of 8-bit multiply-accumulate (MAC) units at 1 GHz and 100 GB/s of weight-memory bandwidth. It runs a network of four fully connected layers, each a $4096\times 4096$ matrix of 1-byte weights streamed from DRAM once per batch. Use the conventions of <a href="#tpu-roofline">the TPU roofline analysis</a>: intensity in MACs per weight byte, and two operations per MAC for TOPS.</p>
+      <ol type="a">
+        <li>Compute the peak in TOPS and the ridge point in MACs per weight byte.</li>
+        <li>For a batch of $B$ inputs, what is the intensity of one layer? Is $B = 32$ memory-bound or compute-bound, and what fraction of peak can it reach?</li>
+        <li>Each batch also has a fixed 1 ms of host and setup time, and the latency limit is 3 ms. A batch takes $4\cdot\max(\text{weight fetch}, \text{compute}) + 1$ ms. What is the largest batch that meets the limit, and what throughput does it reach compared with the throughput at a very large batch? What happens with a 2.5 ms limit?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $128\cdot 128 = 16{,}384$ MACs at 1 GHz give $1.6384\times 10^{13}$ MACs/s, which is $2\cdot 1.6384\times 10^{13} \approx 32.8$ TOPS. The ridge is $1.6384\times 10^{13}/10^{11} = 163.84 \approx 164$ MACs per weight byte.</p>
+        <p><strong>(b)</strong> Each weight byte fetched is used for all $B$ inputs, so the intensity is $B$ MACs per byte. At $B = 32$ this is below 164, so it is memory-bound: $32\cdot 100\ \text{GB/s} = 3.2\times 10^{12}$ MACs/s $= 6.4$ TOPS, which is $32/163.84 \approx 19.5\%$ of peak. The batch needs at least 164 inputs to reach the compute roof.</p>
+        <p><strong>(c)</strong> One layer has $4096^2 = 16{,}777{,}216$ weight bytes, so fetching them takes $16.78\ \text{MB}/100\ \text{GB/s} = 167.8\ \mu\text{s}$. Computing one input takes $16{,}777{,}216/1.6384\times 10^{13} = 1.024\ \mu\text{s}$, so a batch needs $1.024B\ \mu\text{s}$ per layer. For $B \gt 164$ the compute time is larger and the weight fetch is hidden. The batch time is $4\cdot 1.024B + 1000\ \mu\text{s}$, which must be at most 3000 µs, so $B \le 2000/4.096 = 488.3$. Take $B = 488$: the time is 2998.8 µs and the throughput is $488/2.9988\ \text{ms} \approx 162{,}700$ inferences/s. At a very large batch the fixed 1 ms is amortized away and the throughput approaches $1/(4\cdot 1.024\ \mu\text{s}) \approx 244{,}100$/s, so the limit costs a third: the chip runs at 66.7% of that maximum. With a 2.5 ms limit, $B \le 1500/4.096 = 366$, the time is 2499.1 µs, throughput is about 146,500/s, and the fraction is 60%. A tighter latency limit forces a smaller batch, and the fixed time then takes a larger share of each batch.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Choosing the batch at the ridge ($B = 164$) because "that is where the chip becomes compute-bound". Larger batches keep raising throughput by amortizing the fixed overhead, until the latency limit stops you. The ridge only says where the weight bandwidth stops being the bottleneck.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 7: CPU, GPU, FPGA or ASIC?</h4>
+      <p>Choose the best platform for each workload and give a one-line reason (see <a href="#spectrum">The specialization spectrum</a> and <a href="#payoff">the pay-off rule</a>). The first row is done.</p>
+      <div class="table-wrap"><table>
+        <tr><th>Workload</th><th>Platform</th><th>One-line reason</th></tr>
+        <tr><td>(1) A web front end: branchy, pointer-heavy request handling, with code released every week.</td><td>CPU</td><td>Irregular, control-heavy and constantly changing code is exactly what a general-purpose core is built for.</td></tr>
+        <tr><td>(2) A lab trains a new Transformer variant each month. Dense matrix multiplies dominate, but the model shape keeps changing.</td><td></td><td></td></tr>
+        <tr><td>(3) A ranking stage on 1,600 servers answers one request at a time (batch size 1) under a tight latency limit. The scoring function changes every few months. The servers' lifetime TCO is \$30M and an ASIC would cost \$50M NRE.</td><td></td><td></td></tr>
+        <tr><td>(4) An always-on keyword detector in a wearable that ships 20 million units. The algorithm is frozen for the product's life, and battery power matters most.</td><td></td><td></td></tr>
+      </table></div>
+      <ol type="a">
+        <li>Fill in rows (2) to (4).</li>
+        <li>For workload (3), compute $r$ and say why an ASIC cannot pay off. What NRE would let an ASIC with $k = 3$ pay off?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong></p>
+        <div class="table-wrap"><table>
+          <tr><th>Workload</th><th>Platform</th><th>One-line reason</th></tr>
+          <tr><td>(1) Web front end</td><td>CPU</td><td>Irregular, control-heavy and constantly changing code is exactly what a general-purpose core is built for.</td></tr>
+          <tr><td>(2) Monthly new Transformer variant</td><td>GPU</td><td>The work is data-parallel and compute-bound, so throughput cores give about 10 times the CPU's perf/W, but the model changes too often for fixed hardware.</td></tr>
+          <tr><td>(3) Ranking stage at batch size 1</td><td>FPGA</td><td>Reprogrammable for a function that changes, with low latency at batch size 1 (as in Catapult and Brainwave), and the fleet is too small to pay for an ASIC.</td></tr>
+          <tr><td>(4) Wearable keyword detector</td><td>ASIC</td><td>The workload is stable and ships at huge volume, so a fixed-function chip gives 100 to 1000 times the perf/W and spreads its NRE over 20 million units.</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> $r = \text{TCO}/\text{NRE} = 30/50 = 0.6$. The condition $k \ge r/(r-1)$ needs $r \gt 1$: even if the ASIC made the whole workload free, the savings would be at most \$30M, less than the \$50M NRE, so no $k$ is enough. For $k = 3$ we need $r \ge 3/2 = 1.5$, so $\text{NRE} \le 30/1.5 = \$20\text{M}$.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Picking the ASIC because it has the best perf/W. The ranking is only valid for a stable workload at sufficient scale. The cost rule ($r$ and $k$) and the stability of the workload decide, not the efficiency number alone.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 8: Accelerate the hottest binary or the tax?</h4>
+      <p>A fleet's profile (see <a href="#wsc-hardware">Profiling a warehouse-scale computer</a>) shows that the hottest binary uses 9.9% of cycles and the datacenter tax (RPC, serialization, compression, memory allocation and so on) uses 25% of cycles. Option X is an accelerator that makes the hottest binary 50 times faster. Option Y is an accelerator that makes the tax 8 times faster.</p>
+      <ol type="a">
+        <li>Use Amdahl's law (<a href="01-foundations.html">Chapter 1</a>) to find the fleet-wide speedup of each option.</li>
+        <li>What is the largest possible speedup of each option, even for an infinitely fast accelerator?</li>
+        <li>If the fleet has 200,000 servers and demand stays the same, how many servers does option Y save?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Speedup $= 1/\big((1 - f) + f/s\big)$. Option X: $f = 0.099$, $s = 50$, so $1/(0.901 + 0.00198) = 1.107$. Option Y: $f = 0.25$, $s = 8$, so $1/(0.75 + 0.03125) = 1/0.78125 = 1.28$.</p>
+        <p><strong>(b)</strong> With $s \to \infty$: X gives $1/0.901 = 1.11$ and Y gives $1/0.75 = 1.33$. Even a perfect accelerator for the hottest binary cannot reach the speedup of a modest accelerator for the tax.</p>
+        <p><strong>(c)</strong> The same work needs $0.78125$ of the cycles, so the fleet needs $0.78125\cdot 200{,}000 = 156{,}250$ servers, a saving of $43{,}750$ servers (21.9%).</p>
+        <p>The tax is common to almost every service, while the hottest binary is a small and shrinking slice of the fleet (there is no killer application), so the tax is the better target even though the per-cycle speedup is smaller.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Comparing the speedups of the accelerators themselves (50 versus 8). Amdahl's law weights each speedup by the fraction of time it applies to: a $50\times$ gain on 9.9% of the cycles is worth less than an $8\times$ gain on 25%.</p></div>
+      </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

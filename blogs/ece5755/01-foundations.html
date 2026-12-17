@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trends, ISAs and performance - ECE 5755 Notes</title>
+    <meta name="description" content="Why computer architecture matters now, how to measure performance correctly (Iron Law, speedup, means, Amdahl's law), and what an instruction set architecture defines.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 1 &middot; Lectures 1 and 2</div>
+    <h1>Trends, ISAs and performance</h1>
+    <p class="lede">This chapter explains why computer architecture is changing quickly: technology scaling has slowed while demand from new applications, especially machine learning, keeps rising. It then covers how to measure performance correctly (the Iron Law, speedup, averaging, Amdahl's law) and what an instruction set architecture (ISA) specifies. The rest of the course builds on both.</p>
+    <div class="toc" id="toc"></div>
+
+    <!-- ============================================================ -->
+    <h2 id="from-eniac">From ENIAC to today</h2>
+
+    <p>ENIAC, completed in 1945, is usually called the first <strong>electronic, programmable, general-purpose</strong> digital computer. It was designed mainly by John Mauchly and J. Presper Eckert and programmed mainly by six mathematicians: Jean Jennings, Marlyn Wescoff, Ruth Lichterman, Betty Snyder, Frances Bilas and Kay McNulty. The machine contained 18,000 vacuum tubes, 7,200 crystal diodes, 1,500 relays, 70,000 resistors, 10,000 capacitors and about 5,000,000 hand-soldered joints. It weighed 30 tons, filled an 1,800 square-foot room and drew 150 kW. For all that, it performed on the order of <strong>500 floating-point operations per second (FLOPS)</strong>.</p>
+
+    <p>A modern device delivers vastly more in a vastly smaller package. The course compares two:</p>
+
+    <div class="table-wrap"><table>
+        <caption>Two modern computers from the introductory lecture.</caption>
+        <tr><th>Device</th><th>Size</th><th class="num">Power</th><th class="num">Compute</th></tr>
+        <tr><td>iPhone 14</td><td>~100 mm² chip</td><td class="num">5 W</td><td class="num">~1 TFLOPS</td></tr>
+        <tr><td>NVIDIA A100 GPU</td><td>12 &times; 5 &times; 2 inches</td><td class="num">250+ W</td><td class="num">~100 TFLOPS</td></tr>
+    </table></div>
+
+    <p>Computers now come in every form factor: phones, wearables, drones, VR headsets, cars and warehouse-sized datacenters. A rough calculation shows the scale of the change. ENIAC achieved about $500 / 150{,}000 \approx 0.003$ FLOPS per watt. An A100 achieves about $10^{14} / 250 \approx 4 \times 10^{11}$ FLOPS per watt. Energy efficiency has improved by roughly fourteen orders of magnitude.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="scaling">Moore's law, Dennard scaling and the slowdown</h2>
+
+    <h3>Moore's original prediction</h3>
+    <p>In 1965 Gordon Moore plotted the relative manufacturing cost per component against the number of components on an integrated circuit. For each year (1962, 1965, and a projection for 1970) the curve is U-shaped. Putting too few components on a chip wastes the fixed cost of the chip. Putting too many lowers yield. Between the two extremes lies a cost-minimizing number of components, and that minimum moved toward more components and lower cost each year: from about 10 components in 1962, to about 50 in 1965, to a projected 1,000 in 1970.</p>
+    <p>His second plot showed $\log_2$ of the number of components per integrated function against the year. The data points from 1959 to 1965 fell on a straight line, which he extrapolated to about $2^{16}$ (about 65,000 components) by 1975. A straight line on a log scale means exponential growth. Here the count doubled every year. This observation, later revised to a doubling every two years, became known as <strong>Moore's law</strong>.</p>
+
+    <h3>Dennard scaling and its end</h3>
+    <p>Moore's law concerns transistor count. A second trend, <strong>Dennard scaling</strong>, explains why those extra transistors were also fast and cheap to power. When transistor dimensions shrink by a factor $k$, supply voltage and current shrink too. Power per transistor then falls by about $k^2$, while the number of transistors per unit area rises by $k^2$, so <strong>power density stays constant</strong> even as frequency rises. For decades each new process generation gave more transistors, higher clock rates and the same power per square millimeter.</p>
+    <p>Dennard scaling ended in the mid-2000s. Supply voltage could not keep falling, because of leakage current and threshold-voltage limits. Shrinking a transistor still packed more of them per square millimeter, but each one no longer used proportionally less power, so power density started to rise. Chips became limited by power and cooling instead of by transistor count. Clock frequencies stopped climbing, and designers turned to multiple cores and specialized hardware.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 270" width="720" role="img" aria-label="Comparison of Dennard scaling and post-Dennard scaling factors">
+        <defs>
+          <marker id="c1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <rect x="20" y="20" width="330" height="230" rx="6" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="185" y="46" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Dennard scaling (until ~2005)</text>
+        <text x="185" y="66" text-anchor="middle" font-size="12" fill="#333">shrink every dimension by a factor k</text>
+        <text x="40" y="98" font-size="13" fill="#333">Transistor dimensions</text><text x="330" y="98" text-anchor="end" font-size="13" fill="#333">1/k</text>
+        <text x="40" y="124" font-size="13" fill="#333">Supply voltage</text><text x="330" y="124" text-anchor="end" font-size="13" fill="#333">1/k</text>
+        <text x="40" y="150" font-size="13" fill="#333">Transistors per area</text><text x="330" y="150" text-anchor="end" font-size="13" fill="#333">k²</text>
+        <text x="40" y="176" font-size="13" fill="#333">Power per transistor</text><text x="330" y="176" text-anchor="end" font-size="13" fill="#333">1/k²</text>
+        <line x1="40" y1="190" x2="330" y2="190" stroke="#5c8a3a" stroke-width="1"/>
+        <text x="40" y="214" font-size="13" font-weight="bold" fill="#333">Power density</text><text x="330" y="214" text-anchor="end" font-size="13" font-weight="bold" fill="#5c8a3a">constant</text>
+        <text x="185" y="238" text-anchor="middle" font-size="12" fill="#333">faster clocks at the same power</text>
+
+        <rect x="370" y="20" width="330" height="230" rx="6" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="535" y="46" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">After Dennard scaling</text>
+        <text x="535" y="66" text-anchor="middle" font-size="12" fill="#333">voltage can no longer drop with size</text>
+        <text x="390" y="98" font-size="13" fill="#333">Transistor dimensions</text><text x="680" y="98" text-anchor="end" font-size="13" fill="#333">1/k</text>
+        <text x="390" y="124" font-size="13" fill="#333">Supply voltage</text><text x="680" y="124" text-anchor="end" font-size="13" fill="#333">~constant</text>
+        <text x="390" y="150" font-size="13" fill="#333">Transistors per area</text><text x="680" y="150" text-anchor="end" font-size="13" fill="#333">k²</text>
+        <text x="390" y="176" font-size="13" fill="#333">Power per transistor</text><text x="680" y="176" text-anchor="end" font-size="13" fill="#333">falls slowly</text>
+        <line x1="390" y1="190" x2="680" y2="190" stroke="#b5523b" stroke-width="1"/>
+        <text x="390" y="214" font-size="13" font-weight="bold" fill="#333">Power density</text><text x="680" y="214" text-anchor="end" font-size="13" font-weight="bold" fill="#b5523b">rises</text>
+        <text x="535" y="238" text-anchor="middle" font-size="12" fill="#333">power-limited: flat clocks, multicore</text>
+      </svg>
+      <figcaption>Figure 1. Under Dennard scaling, shrinking transistors kept power density constant, so frequency could rise for free. Once voltage stopped scaling, packing in more transistors raised power density, and chips became power-limited.</figcaption>
+    </figure>
+
+    <h3>The single-thread performance slowdown</h3>
+    <p>The combined effect shows up in single-processor performance. From the mid-1980s to about 2003, performance grew about <strong>52% per year</strong>, roughly a doubling every 1.5 years. After 2003 growth slowed sharply, as the end of Dennard scaling and the slowing of Moore's law took effect. A widely quoted headline summed it up: "Moore's law has died at the age of 51 after an extended illness."</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 740 320" width="740" role="img" aria-label="Approximate single-thread performance from 1978 to 2018 on a log scale">
+        <rect x="80" y="40" width="620" height="220" fill="#fafafa" stroke="#ccc"/>
+        <polygon points="204,260 204,225.9 219.5,217.9 235,209.9 250.5,201.9 266,193.9 281.5,185.9 297,177.9 312.5,169.9 328,161.9 343.5,153.9 359,145.9 374.5,137.9 390,129.9 405.5,121.9 421,113.9 436.5,105.9 452,97.9 467.5,89.9 467.5,260" fill="#edf4e6"/>
+        <polygon points="467.5,260 467.5,89.9 483,85.9 498.5,82 514,78 529.5,74 545,70.1 560.5,66.1 576,62.2 591.5,58.2 607,56.1 622.5,53.9 638,51.7 653.5,49.6 669,48.9 684.5,48.2 700,47.6 700,260" fill="#f8e5e0"/>
+        <g stroke="#ddd" stroke-width="1">
+          <line x1="80" y1="216" x2="700" y2="216"/><line x1="80" y1="172" x2="700" y2="172"/>
+          <line x1="80" y1="128" x2="700" y2="128"/><line x1="80" y1="84" x2="700" y2="84"/>
+        </g>
+        <polyline fill="none" stroke="#2a5db0" stroke-width="2.5" points="80,260 204,225.9 219.5,217.9 235,209.9 250.5,201.9 266,193.9 281.5,185.9 297,177.9 312.5,169.9 328,161.9 343.5,153.9 359,145.9 374.5,137.9 390,129.9 405.5,121.9 421,113.9 436.5,105.9 452,97.9 467.5,89.9 483,85.9 498.5,82 514,78 529.5,74 545,70.1 560.5,66.1 576,62.2 591.5,58.2 607,56.1 622.5,53.9 638,51.7 653.5,49.6 669,48.9 684.5,48.2 700,47.6"/>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="72" y="264">1</text><text x="72" y="220">10</text><text x="72" y="176">100</text>
+          <text x="72" y="132">1,000</text><text x="72" y="88">10,000</text><text x="72" y="44">100,000</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="80" y="278">1978</text><text x="235" y="278">1988</text><text x="390" y="278">1998</text>
+          <text x="545" y="278">2008</text><text x="700" y="278">2018</text>
+        </g>
+        <text x="390" y="304" text-anchor="middle" font-size="13" fill="#333">Year</text>
+        <text x="22" y="150" text-anchor="middle" font-size="13" fill="#333" transform="rotate(-90 22 150)">Relative performance (log)</text>
+        <text x="300" y="120" text-anchor="middle" font-size="13" font-weight="bold" fill="#5c8a3a">~52% per year</text>
+        <text x="300" y="137" text-anchor="middle" font-size="12" fill="#5c8a3a">(2x every ~1.5 years)</text>
+        <text x="590" y="120" text-anchor="middle" font-size="13" font-weight="bold" fill="#b5523b">much slower growth</text>
+        <text x="590" y="137" text-anchor="middle" font-size="12" fill="#b5523b">after ~2003</text>
+      </svg>
+      <figcaption>Figure 2. Approximate single-thread performance relative to 1978, redrawn after the Hennessy and Patterson chart shown in lecture (values are illustrative, not measurements). The shaded green era grew about 52% per year; after about 2003 growth flattens.</figcaption>
+    </figure>
+
+    <p>Other technology trends flattened at the same time. Cost per byte of DRAM and of disk used to fall steadily and has now leveled off. CPU performance gains slowed, as shown above. Gains in power efficiency also slowed. The course calls these <strong>technology plateaus</strong>: the improvements that used to arrive automatically with each new process generation are drying up.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="demand">Growing demand and new challenges</h2>
+
+    <h3>Demand keeps growing</h3>
+    <p>While supply slows, demand accelerates. The clearest example is the size of dense large language models, which grew about <strong>10x per year</strong> between 2018 and 2022. Moore's law, at its best, gave 2x every one to two years.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Parameter counts of dense language models plotted in lecture (approximate release year).</caption>
+        <tr><th>Model</th><th class="num">Parameters</th><th class="num">Year</th></tr>
+        <tr><td>ELMo</td><td class="num">93.6M</td><td class="num">2018</td></tr>
+        <tr><td>BERT</td><td class="num">340M</td><td class="num">2018</td></tr>
+        <tr><td>GPT-2</td><td class="num">1.5B</td><td class="num">2019</td></tr>
+        <tr><td>Megatron-LM</td><td class="num">8.3B</td><td class="num">2019</td></tr>
+        <tr><td>T5</td><td class="num">11B</td><td class="num">2019</td></tr>
+        <tr><td>GPT-3</td><td class="num">175B</td><td class="num">2020</td></tr>
+        <tr><td>LaMDA</td><td class="num">137B</td><td class="num">2021</td></tr>
+        <tr><td>Gopher</td><td class="num">280B</td><td class="num">2021</td></tr>
+        <tr><td>Megatron-Turing NLG</td><td class="num">530B</td><td class="num">2021</td></tr>
+        <tr><td>PaLM</td><td class="num">540B</td><td class="num">2022</td></tr>
+    </table></div>
+
+    <p>Other emerging applications bring their own requirements: autonomous driving, AR/VR, robotics, drones, climate and earth simulation, and ever-larger datacenters.</p>
+
+    <h3>Security</h3>
+    <p>Hardware itself has become an attack surface. <strong>Spectre</strong>, <strong>Meltdown</strong> and <strong>Foreshadow</strong> are side-channel attacks that exploit speculative execution, a performance technique that every modern processor uses (see <a href="03-ilp.html">Chapter 3</a>). Defending against them requires architectural changes, not just software patches.</p>
+
+    <h3>Power, water and carbon</h3>
+    <p>Computing now draws enough electricity to strain power grids. In Virginia, electricity prices rose 267% over five years, driven by datacenter growth. Some utilities are restarting coal plants to meet datacenter demand, and the cost falls on residential ratepayers instead of datacenter operators. Large technology companies are investing in nuclear power for the same reason.</p>
+    <p>Water is a second constraint, because datacenters use it for cooling. A medium-sized datacenter uses about as much water as a small town. Google's planned datacenter in Uruguay would use about 2 million gallons per day, comparable to 55,000 households, during the country's worst drought in 74 years. Meta faced similar backlash over a datacenter in Arizona. Water is the leading reason communities push back against new datacenters.</p>
+    <p>Computing's global carbon footprint is estimated at <strong>1.2 to 2.2 billion tons of CO₂ per year</strong>. That is comparable to the aviation industry and about 4% of worldwide emissions. It is spread across mobile devices, communication networks and datacenters, and it is rising with demand.</p>
+    <p>A device's emissions come from two sources. <strong>Operational</strong> carbon is emitted while the device runs. <strong>Embodied</strong> carbon is emitted when it is manufactured. Apple reports about 25 million metric tons of CO₂ per year, and in its breakdown manufacturing dominates product use. The single largest manufacturing item is integrated circuits, at about a third of the total. Companies have pledged to reach carbon neutrality or better by 2030: Apple for its supply chain and products, Microsoft "carbon negative", and Meta net zero across its value chain. Meeting these pledges depends partly on making hardware more efficient to both build and run.</p>
+
+    <h3>Problem, or opportunity</h3>
+    <p>The lecture summarizes the situation as an equation: <em>slowing supply</em> (Moore's law) plus <em>growing demand</em> (new applications) plus <em>exacerbating challenges</em> (security and privacy, sustainability) adds up to a problem. It can also be read as an opportunity. Hennessy and Patterson called this period "a new golden age of computer architecture" in their Turing lecture, for four reasons:</p>
+    <ul>
+        <li>The end of Dennard scaling and Moore's law means further gains in performance, cost and energy must come from architecture and systems innovation.</li>
+        <li>Security needs architectural innovation to prevent attacks.</li>
+        <li><strong>Domain-specific architectures</strong> can be far more efficient than general-purpose processors for important workloads. AI is the prime example.</li>
+        <li>Open architectures and open implementations, such as RISC-V, let everyone contribute.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="modern-hardware">Modern hardware examples</h2>
+
+    <p>The industry itself has changed. Chip design, instruction-set licensing (Arm), fabrication (TSMC) and system building are done by different companies, and large cloud and software companies (Google, Microsoft and others) now design their own chips alongside Intel, AMD and NVIDIA. The examples below show the kind of hardware this course explains.</p>
+
+    <h3>NVIDIA Grace Hopper and Blackwell</h3>
+    <p>The Grace Hopper superchip pairs an Arm-based <strong>Grace CPU</strong> with a <strong>Hopper GPU</strong> on one module. The CPU has up to 512 GB of LPDDR5X memory at up to 546 GB/s. The GPU has up to 96 GB of HBM3 at up to 3000 GB/s. They are joined by NVLink-C2C at 900 GB/s with hardware coherence between the two memories. External connectivity comes from PCIe Gen 5 (4 &times; 16 lanes, 512 GB/s) and 18 NVLink 4 links (900 GB/s) to a network of up to 256 GPUs. Inside the GPU, the basic building block is the streaming multiprocessor (SM). The SM shown in lecture has four partitions. Each has a warp scheduler issuing 32 threads per clock, a 16,384 &times; 32-bit register file, CUDA cores, fifth-generation tensor cores, 64 KB of tensor memory and load/store and special-function units. The four partitions share a 256 KB L1 data cache / shared memory and a tensor memory accelerator. <a href="08-gpus-cuda.html">Chapter 8</a> covers GPUs in detail.</p>
+
+    <h3>Consumer SoCs: Intel Lunar Lake and Apple M-series</h3>
+    <p>Intel's Lunar Lake is a heterogeneous system-on-chip (SoC). A performance cluster has four P-cores, each with a private L2, sharing an L3 last-level cache. An efficiency cluster has four E-cores sharing an L2. The chip also has a GPU and an NPU (neural processing unit). A home agent with a snoop filter keeps all of these coherent, and a memory-side cache sits in front of DRAM. Apple's die shots tell the same story. The M1 (118.91 mm²), M2 (155.25 mm²) and A15 (107.68 mm²) devote much of their area to GPU cores, a 16-core neural engine, large system-level caches and matrix units, not just CPU cores.</p>
+
+    <h3>Processing in memory</h3>
+    <p>Processing-in-memory (PIM) designs move computation into the memory chips, because moving data costs far more energy than computing on it (see the energy table in <a href="#isa-data">the ISA section</a>). One design shown in lecture puts eight small in-order processors on a DDR4 memory chip. Each has a 14-stage pipeline, a 24 KB instruction memory, a 64 KB working memory, a DMA engine and a 64 MB DRAM bank. Another adds small FP16/FP32 and INT8 units and register files beside each DRAM bank, so the bank can run either as normal memory or as a PIM unit.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="themes">Themes of the course</h2>
+
+    <p>Three themes run through the course.</p>
+    <ul>
+        <li><strong>Parallelism</strong> at four levels: <em>task</em> level (independent jobs), <em>core</em> level (threads on multiple cores), <em>instruction</em> level (overlapping instructions within one core, as in pipelining) and <em>data</em> level (one operation applied to many data elements, as in SIMD and GPUs).</li>
+        <li><strong>Trade-offs</strong> among performance, power efficiency, energy and cost. Improving one usually costs another.</li>
+        <li><strong>Co-design</strong> across the layers of the computing stack. Good designs come from considering several layers together instead of optimizing each in isolation.</li>
+    </ul>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 520 330" width="520" role="img" aria-label="Computing stack from application down to devices with arrows linking top and bottom">
+        <defs>
+          <marker id="c1-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/></marker>
+        </defs>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="170" y="15" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="36">Application</text>
+          <rect x="170" y="59" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="80">OS / run-time</text>
+          <rect x="170" y="103" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="124">Systems</text>
+          <rect x="170" y="147" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="168">Compiler</text>
+          <rect x="170" y="191" width="180" height="32" rx="5" fill="#e8eef9" stroke="#2a5db0" stroke-width="2"/><text x="260" y="212" font-weight="bold">Architecture</text>
+          <rect x="170" y="235" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="256">Circuits</text>
+          <rect x="170" y="279" width="180" height="32" rx="5" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="260" y="300">Devices and technology</text>
+        </g>
+        <path d="M165,31 C60,60 60,270 165,295" fill="none" stroke="#b5523b" stroke-width="2.5" marker-end="url(#c1-arrow-red)"/>
+        <path d="M355,295 C460,270 460,60 355,31" fill="none" stroke="#b5523b" stroke-width="2.5" marker-end="url(#c1-arrow-red)"/>
+      </svg>
+      <figcaption>Figure 3. The computing stack. Co-design means decisions at each layer inform the others in both directions, from applications down to devices and back.</figcaption>
+    </figure>
+
+    <p>The topics follow from these themes. The course starts with processor microarchitecture: single-cycle and pipelined processors, then branch prediction and out-of-order execution. It continues with an overview of machine learning workloads, then memory systems (caches, virtual memory, DRAM), then multicore architecture (cache coherence, synchronization with locks and barriers, memory consistency). It ends with GPUs, specialized accelerators, and systems and datacenters. The labs make these ideas concrete: over the semester students build and optimize a library of machine-learning kernels in C, similar to the backend of frameworks like PyTorch, TensorFlow or TVM, and measure it with hardware performance counters. This mirrors the recent push to run language models on CPUs (llama.cpp, gemma.cpp).</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span>
+        <p>Performance counters are analyzed with Intel's <strong>top-down</strong> method. It classifies every pipeline issue slot as <em>retiring</em> (useful work), <em>bad speculation</em> (work thrown away after a misprediction), <em>front-end bound</em> (the core could not fetch and decode instructions fast enough) or <em>back-end bound</em> (instructions were waiting for execution units or memory). Profiling of Google's warehouse-scale applications with this method found that they retire only a small fraction of slots and are heavily back-end bound with significant front-end stalls, a pattern that SPEC CPU2006 benchmarks do not show. Each lab reports a top-down breakdown, starting with <a href="labs.html#lab1">Lab 1</a>.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="metrics">Measuring performance</h2>
+
+    <p>To compare two designs we need a definition of "faster." For most purposes the right metric is <strong>execution time</strong>: how long it takes to run the work we care about. Two related quantities are often confused.</p>
+    <ul>
+        <li><strong>Latency</strong> is the time to complete one task, measured in seconds per task.</li>
+        <li><strong>Throughput</strong> is the number of tasks completed per unit time, measured in tasks per second.</li>
+    </ul>
+    <p>Improving one does not necessarily improve the other. Pipelining, covered in <a href="02-pipelining.html">Chapter 2</a>, raises throughput without shortening the latency of an individual instruction.</p>
+
+    <h3>Choosing the workload: benchmarks</h3>
+    <p>Execution time depends on what program is run, so the choice of benchmark matters. From most to least representative:</p>
+    <ol>
+        <li><strong>Real applications</strong>: what the customer actually runs. This is the best measure.</li>
+        <li><strong>Representative benchmark suites</strong> such as SPEC, SYSmark and MLPerf, which collect real programs.</li>
+        <li><strong>Kernels</strong>: small code fragments extracted from real programs, such as Linpack.</li>
+        <li><strong>Toy programs</strong>: Quicksort, the Sieve of Eratosthenes.</li>
+        <li><strong>Synthetic programs</strong> such as Whetstone and Dhrystone, which only imitate a representative instruction mix. These are the least trustworthy.</li>
+    </ol>
+
+    <h3>Bad metrics</h3>
+    <p><strong>Clock frequency (GHz).</strong> The clock period is the time between rising clock edges. It must be long enough for a signal to leave one register, pass through the combinational logic of a pipeline stage and settle at the next register. GHz is just the reciprocal of this period. It is useful for quick, first-order reasoning, but as a performance metric it is a single number, it ignores the workload, and it ignores how much work the architecture and compiler accomplish per cycle. The data below make the point.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Clock rate does not predict performance (SPEC FP2000 scores).</caption>
+        <tr><th>Processor</th><th class="num">Clock rate</th><th class="num">SPEC FP2000</th></tr>
+        <tr><td>IBM POWER3</td><td class="num">450 MHz</td><td class="num">434</td></tr>
+        <tr><td>Intel Pentium III</td><td class="num">1.4 GHz</td><td class="num">456</td></tr>
+        <tr><td>Intel Pentium 4</td><td class="num">2.4 GHz</td><td class="num">833</td></tr>
+        <tr><td>Itanium 2</td><td class="num">1.0 GHz</td><td class="num">1356</td></tr>
+    </table></div>
+    <p>The 450 MHz POWER3 nearly matches a 1.4 GHz Pentium III, and the 1.0 GHz Itanium 2 is about 1.6 times faster than a 2.4 GHz Pentium 4.</p>
+
+    <p><strong>MIPS (millions of instructions per second).</strong></p>
+    $$\text{MIPS} = \frac{\text{instruction count}}{\text{execution time} \times 10^6} = \frac{\text{clock rate}}{\text{CPI} \times 10^6}$$
+    <p>Here CPI is the average number of clock cycles per instruction and the clock rate is in hertz. The two forms are equal because execution time equals instruction count &times; CPI / clock rate. MIPS fails as a metric because instructions differ across ISAs. One complex (CISC) instruction may do the work of several simple (RISC) instructions, so the machine doing more work can show the lower MIPS. Programs also differ in instruction mix. MIPS is meaningful only when comparing the same benchmark, ISA, compiler and operating system.</p>
+
+    <p><strong>FLOPS and "peak" numbers.</strong> FLOPS (floating-point operations per second) is MIPS restricted to floating-point instructions. It made sense when floating-point operations were the slow part of scientific programs, but today memory accesses are often the bottleneck, and FLOPS says nothing about them. "Peak GFLOPS" is a common marketing number: it is just the number of floating-point pipelines times the clock rate, a rate the hardware cannot sustain on real code. The same applies to "GOPS per watt" claims for ML accelerators. The NVIDIA A100 datasheet shows how wide the spread can be:</p>
+
+    <div class="table-wrap"><table>
+        <caption>NVIDIA A100 peak throughput by precision. The second value in each pair assumes structured sparsity.</caption>
+        <tr><th>Precision</th><th class="num">Peak</th></tr>
+        <tr><td>FP64</td><td class="num">9.7 TFLOPS</td></tr>
+        <tr><td>FP64 Tensor Core</td><td class="num">19.5 TFLOPS</td></tr>
+        <tr><td>FP32</td><td class="num">19.5 TFLOPS</td></tr>
+        <tr><td>TF32 Tensor Core</td><td class="num">156 / 312 TFLOPS</td></tr>
+        <tr><td>BFLOAT16 Tensor Core</td><td class="num">312 / 624 TFLOPS</td></tr>
+        <tr><td>FP16 Tensor Core</td><td class="num">312 / 624 TFLOPS</td></tr>
+        <tr><td>INT8 Tensor Core</td><td class="num">624 / 1248 TOPS</td></tr>
+    </table></div>
+    <p>The same chip can be described as anything from 9.7 to 1248 "tera-operations per second", depending on precision and sparsity assumptions.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="iron-law">The Iron Law of performance</h2>
+
+    <p>Execution time can be factored into three terms, known as the <strong>CPU performance equation</strong> or the <strong>Iron Law of performance</strong>:</p>
+    $$\text{Execution time}\ \left(\frac{\text{seconds}}{\text{program}}\right) = \frac{\text{Instructions}}{\text{program}} \times \frac{\text{Cycles}}{\text{instruction}} \times \frac{\text{Seconds}}{\text{cycle}}$$
+    <p>Written compactly, $T = IC \times CPI \times T_{clk} = \dfrac{IC \times CPI}{f}$. Here $IC$ is the dynamic instruction count, the number of instructions actually executed (also called path length). $CPI$ is the average number of cycles per instruction; its reciprocal, $IPC$, is instructions per cycle. $T_{clk}$ is the clock period in seconds, and $f = 1/T_{clk}$ is the clock frequency in hertz. The equation's value is that each term is controlled by different parts of the system.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 250" width="720" role="img" aria-label="Iron Law terms and what determines each">
+        <defs>
+          <marker id="c1-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <rect x="20" y="20" width="160" height="56" rx="6" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="100" y="44" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Execution time</text>
+        <text x="100" y="64" text-anchor="middle" font-size="12" fill="#333">seconds / program</text>
+        <text x="196" y="54" font-size="20" fill="#333">=</text>
+        <rect x="220" y="20" width="140" height="56" rx="6" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="290" y="44" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Instructions</text>
+        <text x="290" y="64" text-anchor="middle" font-size="12" fill="#333">per program (IC)</text>
+        <text x="372" y="54" font-size="20" fill="#333">&#215;</text>
+        <rect x="395" y="20" width="140" height="56" rx="6" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="465" y="44" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Cycles</text>
+        <text x="465" y="64" text-anchor="middle" font-size="12" fill="#333">per instruction (CPI)</text>
+        <text x="547" y="54" font-size="20" fill="#333">&#215;</text>
+        <rect x="570" y="20" width="140" height="56" rx="6" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="640" y="44" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Seconds</text>
+        <text x="640" y="64" text-anchor="middle" font-size="12" fill="#333">per cycle (T_clk)</text>
+        <line x1="290" y1="80" x2="290" y2="130" stroke="#555" stroke-width="1.5" marker-end="url(#c1-arr2)"/>
+        <line x1="465" y1="80" x2="465" y2="130" stroke="#555" stroke-width="1.5" marker-end="url(#c1-arr2)"/>
+        <line x1="640" y1="80" x2="640" y2="130" stroke="#555" stroke-width="1.5" marker-end="url(#c1-arr2)"/>
+        <rect x="220" y="136" width="140" height="84" rx="6" fill="#fff" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="290" y="162" text-anchor="middle" font-size="13" fill="#333">Program</text>
+        <text x="290" y="182" text-anchor="middle" font-size="13" fill="#333">ISA</text>
+        <text x="290" y="202" text-anchor="middle" font-size="13" fill="#333">Compiler</text>
+        <rect x="395" y="136" width="140" height="84" rx="6" fill="#fff" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="465" y="168" text-anchor="middle" font-size="13" fill="#333">Compiler</text>
+        <text x="465" y="186" text-anchor="middle" font-size="13" fill="#333">(scheduling)</text>
+        <text x="465" y="206" text-anchor="middle" font-size="13" fill="#333">Microarchitecture</text>
+        <rect x="570" y="136" width="140" height="84" rx="6" fill="#fff" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="640" y="162" text-anchor="middle" font-size="13" fill="#333">Technology</text>
+        <text x="640" y="182" text-anchor="middle" font-size="13" fill="#333">Physical design</text>
+        <text x="640" y="202" text-anchor="middle" font-size="13" fill="#333">Circuit design</text>
+      </svg>
+      <figcaption>Figure 4. The Iron Law splits execution time into three factors, each set mainly by a different layer of the system.</figcaption>
+    </figure>
+
+    <h3>Common pitfalls</h3>
+    <p>Because the three terms interact, holding any of them fixed is a common mistake.</p>
+    <ul>
+        <li><strong>Assuming instruction count is constant.</strong> This holds when the benchmark and compiler are unchanged, but many architectural ideas change what the compiler emits, and then $IC$ changes too.</li>
+        <li><strong>Assuming cycle time is constant.</strong> This is often a bad assumption. Many microarchitectural features lengthen the critical path through a pipeline stage. Modern designs fit about 12 to 20 FO4 inverter delays into one cycle; an FO4 delay is the delay of an inverter driving four copies of itself, a technology-independent unit of logic delay. Adding logic to a stage adds to that budget.</li>
+        <li><strong>Looking only at CPI (or IPC).</strong> Many architecture studies report only CPI. That is valid only if $IC$ and $T_{clk}$ truly do not change. This course's performance evaluation goes deeper than CPI.</li>
+    </ul>
+
+    <div class="box key"><span class="box-title">Key idea</span>
+        <p>A change helps only if the product $IC \times CPI \times T_{clk}$ goes down. A design that lowers CPI by 10% but lengthens the clock period by 15% is slower.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="speedup">Speedup and summarizing results</h2>
+
+    <p>The <strong>speedup</strong> of machine A over machine B on a task is the ratio of their execution times:</p>
+    $$\text{Speedup}_{A\text{ vs }B} = \frac{T_B}{T_A}$$
+    <p>A value above 1 means A is faster. Note that the slower machine's time goes in the numerator.</p>
+
+    <div class="box example"><span class="box-title">Worked example: two machines, two programs</span>
+        <div class="table-wrap"><table>
+            <tr><th></th><th class="num">Machine A</th><th class="num">Machine B</th></tr>
+            <tr><td>Program 1</td><td class="num">5 s</td><td class="num">4 s</td></tr>
+            <tr><td>Program 2</td><td class="num">3 s</td><td class="num">6 s</td></tr>
+        </table></div>
+        <ol>
+            <li>Speedup of A over B on Program 1: $T_B / T_A = 4/5 = 0.8\times$. A is slower on this program.</li>
+            <li>Speedup of A over B on Program 2: $T_B / T_A = 6/3 = 2\times$.</li>
+            <li>Arithmetic mean of the two speedups: $(0.8 + 2)/2 = 1.4\times$.</li>
+            <li>Speedup on the whole workload (run both programs): $T_B / T_A = (4+6)/(5+3) = 10/8 = 1.25\times$.</li>
+        </ol>
+        <p>The two "average" answers disagree, 1.4x versus 1.25x. The way results are summarized changes the conclusion. For reference, the geometric mean of the two ratios is $\sqrt{0.8 \times 2} \approx 1.26\times$.</p>
+    </div>
+
+    <h3>You can add times, but not rates</h3>
+    <p>Latencies of sequential tasks add: $\text{Latency}(P_1 + P_2) = \text{Latency}(P_1) + \text{Latency}(P_2)$. Throughputs do not: $\text{Throughput}(P_1 + P_2) \ne \text{Throughput}(P_1) + \text{Throughput}(P_2)$. Suppose you drive one mile at 30 mph and a second mile at 90 mph. The average speed is not 60 mph. The trip takes $1/30 + 1/90 = 4/90$ hours for two miles, so the average is $2 / (4/90) = 45$ mph, the harmonic mean of 30 and 90. The correct way to average depends on the units of the quantity.</p>
+
+    <div class="table-wrap"><table>
+        <caption>Which mean to use.</caption>
+        <tr><th>Mean</th><th>Formula</th><th>Use for</th></tr>
+        <tr><td>Arithmetic</td><td>$\frac{1}{N}\sum_{P=1}^{N} \text{Latency}(P)$</td><td>Quantities proportional to time, such as latency</td></tr>
+        <tr><td>Harmonic</td><td>$N \big/ \sum_{P=1}^{N} \frac{1}{\text{Throughput}(P)}$</td><td>Quantities inversely proportional to time, such as throughput and other rates</td></tr>
+        <tr><td>Geometric</td><td>$\sqrt[N]{\prod_{P=1}^{N} \text{Speedup}(P)}$</td><td>Unitless ratios, such as speedups</td></tr>
+    </table></div>
+    <p>The geometric mean has a useful property for ratios: the ranking of machines comes out the same whichever machine is used as the reference.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="amdahl">Amdahl's law</h2>
+
+    <p>Amdahl's law formalizes a simple principle: <strong>make the common case fast</strong>. An enhancement speeds up only part of a task, and the untouched part limits the overall gain. Let $F$ ($\text{Fraction}_{enhanced}$) be the fraction of the <em>original</em> execution time that can use the enhancement, and $S$ ($\text{Speedup}_{enhanced}$) the speedup of that fraction. Then</p>
+    $$\text{Execution time}_{new} = \text{Execution time}_{old} \times \left( (1 - F) + \frac{F}{S} \right)$$
+    $$\text{Speedup}_{overall} = \frac{\text{Execution time}_{old}}{\text{Execution time}_{new}} = \frac{1}{(1 - F) + \dfrac{F}{S}}$$
+    <p>The bracketed term is the new execution time as a fraction of the old one. The overall speedup is its reciprocal. As $S$ grows without bound, the term $F/S$ vanishes and the speedup approaches a hard limit:</p>
+    $$\text{Speedup}_{overall,\max} = \frac{1}{1 - F}$$
+    <p>No matter how much the enhanced part improves, the overall speedup cannot exceed one over the fraction left unenhanced.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 740 330" width="740" role="img" aria-label="Amdahl's law overall speedup versus enhancement speedup for three fractions">
+        <rect x="80" y="40" width="600" height="240" fill="#fafafa" stroke="#ccc"/>
+        <g stroke="#e3e3e3" stroke-width="1">
+          <line x1="80" y1="220" x2="680" y2="220"/><line x1="80" y1="160" x2="680" y2="160"/><line x1="80" y1="100" x2="680" y2="100"/>
+          <line x1="155" y1="40" x2="155" y2="280"/><line x1="230" y1="40" x2="230" y2="280"/><line x1="305" y1="40" x2="305" y2="280"/>
+          <line x1="380" y1="40" x2="380" y2="280"/><line x1="455" y1="40" x2="455" y2="280"/><line x1="530" y1="40" x2="530" y2="280"/><line x1="605" y1="40" x2="605" y2="280"/>
+        </g>
+        <g stroke-dasharray="5,4" stroke-width="1.2">
+          <line x1="80" y1="40" x2="680" y2="40" stroke="#b5523b"/>
+          <line x1="80" y1="160" x2="680" y2="160" stroke="#5c8a3a"/>
+          <line x1="80" y1="256" x2="680" y2="256" stroke="#2a5db0"/>
+        </g>
+        <polyline fill="none" stroke="#b5523b" stroke-width="2.5" points="80,268 98.8,265.9 117.5,263.4 136.2,260.5 155,257.1 173.8,253.3 192.5,248.9 211.2,243.9 230,238.3 248.8,231.9 267.5,224.9 286.2,217.2 305,208.9 323.8,199.9 342.5,190.4 361.2,180.5 380,170.3 398.8,159.9 417.5,149.5 436.2,139.3 455,129.4 473.8,119.9 492.5,111 511.2,102.6 530,94.9 548.8,87.9 567.5,81.6 586.2,76 605,71 623.8,66.6 642.5,62.8 661.2,59.5 680,56.6"/>
+        <polyline fill="none" stroke="#5c8a3a" stroke-width="2.5" points="80,268 98.8,266 117.5,263.7 136.2,261.1 155,258.2 173.8,254.9 192.5,251.3 211.2,247.4 230,243.1 248.8,238.5 267.5,233.7 286.2,228.7 305,223.5 323.8,218.3 342.5,213.2 361.2,208.1 380,203.2 398.8,198.5 417.5,194.1 436.2,190.1 455,186.3 473.8,183 492.5,179.9 511.2,177.2 530,174.8 548.8,172.7 567.5,170.9 586.2,169.3 605,167.9 623.8,166.7 642.5,165.7 661.2,164.8 680,164.1"/>
+        <polyline fill="none" stroke="#2a5db0" stroke-width="2.5" points="80,268 98.8,267 117.5,265.9 136.2,264.9 155,264 173.8,263.1 192.5,262.3 211.2,261.5 230,260.8 248.8,260.2 267.5,259.6 286.2,259.1 305,258.7 323.8,258.3 342.5,257.9 361.2,257.7 380,257.4 398.8,257.2 417.5,257 436.2,256.9 455,256.7 473.8,256.6 492.5,256.5 511.2,256.4 530,256.4 548.8,256.3 567.5,256.3 586.2,256.2 605,256.2 623.8,256.2 642.5,256.1 661.2,256.1 680,256.1"/>
+        <g font-size="12" fill="#333" text-anchor="end">
+          <text x="72" y="284">0</text><text x="72" y="224">5</text><text x="72" y="164">10</text><text x="72" y="104">15</text><text x="72" y="44">20</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="80" y="298">1</text><text x="155" y="298">2</text><text x="230" y="298">4</text><text x="305" y="298">8</text><text x="380" y="298">16</text>
+          <text x="455" y="298">32</text><text x="530" y="298">64</text><text x="605" y="298">128</text><text x="680" y="298">256</text>
+        </g>
+        <text x="380" y="320" text-anchor="middle" font-size="13" fill="#333">Speedup of the enhanced part, S (log scale)</text>
+        <text x="24" y="160" text-anchor="middle" font-size="13" fill="#333" transform="rotate(-90 24 160)">Overall speedup</text>
+        <text x="520" y="62" text-anchor="end" font-size="12" font-weight="bold" fill="#b5523b">F = 0.95 (limit 20)</text>
+        <text x="676" y="194" text-anchor="end" font-size="12" font-weight="bold" fill="#5c8a3a">F = 0.9 (limit 10)</text>
+        <text x="440" y="250" font-size="12" font-weight="bold" fill="#2a5db0">F = 0.5 (limit 2)</text>
+      </svg>
+      <figcaption>Figure 5. Overall speedup from Amdahl's law for three enhanced fractions F. Dashed lines mark the limits 1/(1 - F). Even with a 256x faster enhanced part, F = 0.9 gives under 10x.</figcaption>
+    </figure>
+
+    <div class="box example"><span class="box-title">Worked example: which enhancement is better?</span>
+        <p><strong>Option A</strong> speeds up 95% of the execution time by 1.1x:</p>
+        $$\text{Speedup}_{overall} = \frac{1}{(1 - 0.95) + 0.95/1.1} = \frac{1}{0.05 + 0.8636} = \frac{1}{0.9136} = 1.094$$
+        <p><strong>Option B</strong> speeds up 5% of the execution time by 10x:</p>
+        $$\text{Speedup}_{overall} = \frac{1}{(1 - 0.05) + 0.05/10} = \frac{1}{0.95 + 0.005} = \frac{1}{0.955} = 1.047$$
+        <p><strong>Option B&prime;</strong> speeds up the same 5% infinitely:</p>
+        $$\text{Speedup}_{overall} = \frac{1}{1 - 0.05} = 1.052$$
+        <p>A modest 10% improvement to the common case (A) beats even an infinite improvement to a rare case (B&prime;).</p>
+    </div>
+
+    <h3>Amdahl's law in the datacenter</h3>
+    <p>Kanev et al. profiled Google's warehouse-scale computers ("Profiling a warehouse-scale computer," ISCA 2015) and found that the "common case" is hard to locate at the application level. The single hottest binary accounted for only <strong>9.9%</strong> of cycles. The top 50 applications together used only about <strong>60%</strong> of cycles, and the mix was diversifying quickly. These binaries were also already heavily optimized. By Amdahl's law, accelerating any one application would barely move fleet-wide performance.</p>
+    <p>A three-year longitudinal study of the whole fleet (Google-Wide Profiling) found a different common case. Six building blocks shared by nearly every service consumed <strong>25 to 27% of all cycles</strong>: memory movement (memmove), remote procedure calls (RPC), protocol-buffer serialization (protobuf), hashing, memory allocation and compression. The authors called this the <strong>datacenter tax</strong>. Because these functions are common across applications, they are the right target for optimization or hardware acceleration.</p>
+
+    <div class="box tip"><span class="box-title">Exam tip</span>
+        <p>In Amdahl problems, $F$ is a fraction of the <em>original</em> time, not of the instruction count or of the new time. If a question says "loads take 40% of the time and become 2x faster," then $F = 0.4$, $S = 2$, and the speedup is $1/(0.6 + 0.2) = 1.25$.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="isa">What an ISA defines</h2>
+
+    <p>IBM's 1964 announcement of the System/360 gave a lasting definition: "Instruction Set Architecture is the structure of a computer that a machine language programmer (or a compiler) must understand to write a correct (<strong>timing independent</strong>) program for that machine." The ISA is a contract between software and hardware. It says what each instruction does, but not how fast. Timing belongs to the <strong>microarchitecture</strong>, the particular implementation (pipelining, caches, branch prediction) that carries out the ISA's contract. Many microarchitectures can implement one ISA.</p>
+    <p>An ISA defines:</p>
+    <ul>
+        <li>the operations the processor can execute;</li>
+        <li>data transfer mechanisms and how data is accessed;</li>
+        <li>control mechanisms (branches, jumps);</li>
+        <li>more recently, virtualization instructions and support for trusted execution environments (secure enclaves).</li>
+    </ul>
+
+    <h3>Where the ISA sits: the compiler flow</h3>
+    <p>Software reaches the ISA through a compiler, which is organized as a sequence of passes, each more machine-dependent than the last.</p>
+    <div class="table-wrap"><table>
+        <caption>A typical optimizing compiler.</caption>
+        <tr><th>Pass</th><th>Dependencies</th><th>Function</th></tr>
+        <tr><td>Front end (one per language)</td><td>Language dependent, machine independent</td><td>Translate the source language into a common intermediate representation</td></tr>
+        <tr><td>High-level optimizations</td><td>Somewhat language dependent, largely machine independent</td><td>Loop transformations, procedure inlining</td></tr>
+        <tr><td>Global optimizer</td><td>Small language dependence, slight machine dependence (register counts and types)</td><td>Global and local optimizations, register allocation</td></tr>
+        <tr><td>Code generator</td><td>Highly machine dependent, language independent</td><td>Instruction selection and machine-dependent optimizations; may include or be followed by an assembler</td></tr>
+    </table></div>
+
+    <h3>The base sequential model</h3>
+    <p>Every modern ISA presents the same abstract model of execution. The central feature is the <strong>program counter (PC)</strong>, which holds the address of the current instruction and defines a <strong>total order</strong> on the dynamic instruction stream: the next PC is the current PC plus one instruction, unless the instruction says otherwise (a branch or jump). The computation is defined by this order together with <strong>named storage</strong> (registers and memory locations). A value flows from instruction X to instruction Y through storage location A when X names A as an output, Y names A as an input, and Y comes after X in the order, with no other writer to A in between.</p>
+    <p>The processor logically repeats the loop in Figure 6 forever. Each instruction is treated as <strong>atomic</strong>: instruction X finishes completely before instruction X+1 starts. This is usually called the von Neumann model, although ENIAC implemented it earlier.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 560 300" width="560" role="img" aria-label="Sequential execution loop: fetch PC, decode, read inputs, execute, write output, next PC">
+        <defs>
+          <marker id="c1-arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="14" fill="#333">
+          <rect x="40" y="20" width="170" height="36" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="56" y="43">Fetch PC</text>
+          <rect x="40" y="62" width="170" height="36" fill="#e8eef9" stroke="#555" stroke-width="1.5"/><text x="56" y="85">Decode</text>
+          <rect x="40" y="104" width="170" height="36" fill="#edf4e6" stroke="#555" stroke-width="1.5"/><text x="56" y="127">Read inputs</text>
+          <rect x="40" y="146" width="170" height="36" fill="#f8e5e0" stroke="#555" stroke-width="1.5"/><text x="56" y="169">Execute</text>
+          <rect x="40" y="188" width="170" height="36" fill="#f1eaf6" stroke="#555" stroke-width="1.5"/><text x="56" y="211">Write output</text>
+          <rect x="40" y="230" width="170" height="36" fill="#fbf1de" stroke="#555" stroke-width="1.5"/><text x="56" y="253">Next PC</text>
+        </g>
+        <path d="M125,266 L125,284 L235,284 L235,8 L125,8 L125,18" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c1-arr3)"/>
+        <g font-size="12" fill="#333">
+          <text x="260" y="43">Read instruction at PC from memory</text>
+          <text x="260" y="85">Identify operation and operands</text>
+          <text x="260" y="127">Read registers, memory, immediates</text>
+          <text x="260" y="169">Perform the operation</text>
+          <text x="260" y="211">Write the result to its destination</text>
+          <text x="260" y="253">PC + 4, or a branch/jump target</text>
+        </g>
+      </svg>
+      <figcaption>Figure 6. The base sequential model that every ISA presents. Real processors overlap these steps for many instructions (Chapter 2), but they must preserve the appearance of this one-at-a-time loop.</figcaption>
+    </figure>
+
+    <p>The ISA design choices discussed next each affect particular steps of this loop. Instruction length and format affect Fetch and Decode. Data types affect Execute. The location of operands affects Read inputs and Write output.</p>
+
+    <h3 id="isa-length">Instruction length and format</h3>
+    <p><strong>Fixed-length</strong> instructions, most often 32 bits, make the hardware simple: the next sequential PC is always PC + 4, and every field sits in a known position. The cost is low <strong>code density</strong>. It takes a full 32 bits even to increment a register by 1. <strong>Variable-length</strong> instructions give high code density (an increment can fit in a single byte), but fetch and decode become complex, because the hardware cannot know where the next instruction starts until it has partly decoded the current one. A variable-length decoder is among the hardest pieces of logic in a processor.</p>
+
+    <h3>Operations and data types</h3>
+    <p>In software, a data type is an attribute of the <em>data</em>: a variable is declared as an int or a float. In hardware, the type is an attribute of the <em>operation</em>. Registers and memory hold only bits, and the instruction decides whether to treat them as a signed integer, an unsigned integer or a floating-point number. All processors support two's-complement integer arithmetic and logic on 8-, 16-, 32- and 64-bit values, and IEEE 754 floating point in 32 and 64 bits. Intel's x87 also has an 80-bit floating-point format. Most processors now also support <strong>packed</strong> (SIMD) instructions that operate on several small integers (Intel MMX) or floating-point numbers (SSE, SSE2) held in one wide register.</p>
+
+    <h3 id="isa-data">Where operands live</h3>
+    <p>Operands come from three places. <strong>Memory</strong> is the fundamental storage space. <strong>Registers</strong> are a small set of fast storage locations inside the processor, faster and handier than memory. <strong>Immediates</strong> are constant values spelled out as bits in the instruction itself. The choice matters for energy as well as speed:</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 640 200" width="640" role="img" aria-label="Normalized energy cost of ALU, register file, SRAM and DRAM accesses">
+        <g font-size="13" fill="#333" text-anchor="end">
+          <text x="150" y="46">ALU operation</text>
+          <text x="150" y="86">Register file (kB)</text>
+          <text x="150" y="126">SRAM (MBs)</text>
+          <text x="150" y="166">DRAM memory (GBs)</text>
+        </g>
+        <rect x="160" y="32" width="10" height="20" fill="#2a5db0"/><text x="178" y="47" font-size="12" fill="#333">1x</text>
+        <rect x="160" y="72" width="10" height="20" fill="#2a5db0"/><text x="178" y="87" font-size="12" fill="#333">1x</text>
+        <rect x="160" y="112" width="60" height="20" fill="#c08a2c"/><text x="228" y="127" font-size="12" fill="#333">6x</text>
+        <rect x="160" y="152" width="400" height="20" fill="#b5523b"/>
+        <rect x="440" y="148" width="14" height="28" fill="#fff"/>
+        <line x1="440" y1="146" x2="446" y2="178" stroke="#555" stroke-width="1.5"/>
+        <line x1="448" y1="146" x2="454" y2="178" stroke="#555" stroke-width="1.5"/>
+        <text x="568" y="167" font-size="12" fill="#333">200x</text>
+        <line x1="160" y1="20" x2="160" y2="185" stroke="#555" stroke-width="1.5"/>
+      </svg>
+      <figcaption>Figure 7. Normalized energy per access. A DRAM access costs about 200 times an ALU operation (the long bar is broken because it is off scale). Moving data, not computing on it, dominates energy.</figcaption>
+    </figure>
+
+    <p>This 200x gap explains why registers and on-chip caches matter so much for efficiency (<a href="04-caches.html">Chapter 4</a>), and why designers try processing-in-memory.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="isa-classes">Classes of ISAs</h2>
+
+    <p>ISAs are classified by where an instruction's operands come from. Figure 8 shows the four classic organizations, and the code below shows each computing <code>C = A + B</code>, where A, B and C are memory locations.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 740 300" width="740" role="img" aria-label="Four ISA classes: stack, accumulator, register-memory, load-store">
+        <defs>
+          <marker id="c1-arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="13" fill="#333" text-anchor="middle" font-weight="bold">
+          <text x="95" y="20">(a) Stack</text><text x="275" y="20">(b) Accumulator</text>
+          <text x="460" y="20">(c) Register-memory</text><text x="645" y="20">(d) Load-store</text>
+        </g>
+        <!-- processor boxes -->
+        <g fill="#f2f2f2" stroke="#888" stroke-width="1.2">
+          <rect x="20" y="30" width="150" height="150"/><rect x="200" y="30" width="150" height="150"/>
+          <rect x="385" y="30" width="150" height="150"/><rect x="570" y="30" width="150" height="150"/>
+        </g>
+        <!-- memory boxes -->
+        <g fill="#fbf1de" stroke="#c08a2c" stroke-width="1.2">
+          <rect x="45" y="215" width="100" height="70"/><rect x="225" y="215" width="100" height="70"/>
+          <rect x="410" y="215" width="100" height="70"/><rect x="595" y="215" width="100" height="70"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="95" y="254">Memory</text><text x="275" y="254">Memory</text><text x="460" y="254">Memory</text><text x="645" y="254">Memory</text>
+        </g>
+        <!-- stack -->
+        <rect x="70" y="45" width="70" height="18" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="70" y="63" width="70" height="18" fill="#e8eef9" stroke="#2a5db0"/>
+        <rect x="70" y="81" width="70" height="18" fill="#e8eef9" stroke="#2a5db0"/>
+        <text x="40" y="58" font-size="11" fill="#333">TOS</text>
+        <line x1="62" y1="54" x2="69" y2="54" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <polygon points="70,130 120,130 110,155 80,155" fill="#fff" stroke="#555" stroke-width="1.2"/>
+        <text x="95" y="147" font-size="11" text-anchor="middle" fill="#333">ALU</text>
+        <line x1="85" y1="99" x2="85" y2="128" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <line x1="105" y1="99" x2="105" y2="128" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <path d="M95,155 L95,170 L55,170 L55,54 L68,54" fill="none" stroke="#555" stroke-width="1.2"/>
+        <line x1="95" y1="180" x2="95" y2="213" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)" marker-start="url(#c1-arr4)"/>
+        <text x="130" y="200" font-size="11" fill="#333">push/pop</text>
+        <!-- accumulator -->
+        <rect x="235" y="60" width="80" height="22" fill="#e8eef9" stroke="#2a5db0"/>
+        <text x="275" y="76" font-size="11" text-anchor="middle" fill="#333">Acc</text>
+        <polygon points="245,120 305,120 293,147 257,147" fill="#fff" stroke="#555" stroke-width="1.2"/>
+        <text x="275" y="138" font-size="11" text-anchor="middle" fill="#333">ALU</text>
+        <line x1="262" y1="82" x2="262" y2="118" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <path d="M275,147 L275,165 L222,165 L222,71 L233,71" fill="none" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <line x1="290" y1="213" x2="290" y2="149" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <!-- register-memory -->
+        <g fill="#e8eef9" stroke="#2a5db0"><rect x="420" y="42" width="80" height="16"/><rect x="420" y="58" width="80" height="16"/><rect x="420" y="74" width="80" height="16"/></g>
+        <text x="460" y="70" font-size="11" text-anchor="middle" fill="#333">registers</text>
+        <polygon points="430,125 490,125 478,152 442,152" fill="#fff" stroke="#555" stroke-width="1.2"/>
+        <text x="460" y="143" font-size="11" text-anchor="middle" fill="#333">ALU</text>
+        <line x1="447" y1="90" x2="447" y2="123" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <path d="M460,152 L460,168 L405,168 L405,66 L418,66" fill="none" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <line x1="476" y1="213" x2="476" y2="154" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <!-- load-store -->
+        <g fill="#e8eef9" stroke="#2a5db0"><rect x="605" y="42" width="80" height="16"/><rect x="605" y="58" width="80" height="16"/><rect x="605" y="74" width="80" height="16"/></g>
+        <text x="645" y="70" font-size="11" text-anchor="middle" fill="#333">registers</text>
+        <polygon points="615,125 675,125 663,152 627,152" fill="#fff" stroke="#555" stroke-width="1.2"/>
+        <text x="645" y="143" font-size="11" text-anchor="middle" fill="#333">ALU</text>
+        <line x1="632" y1="90" x2="632" y2="123" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <line x1="658" y1="90" x2="658" y2="123" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <path d="M645,152 L645,168 L590,168 L590,66 L603,66" fill="none" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)"/>
+        <line x1="705" y1="213" x2="705" y2="92" stroke="#555" stroke-width="1.2" marker-end="url(#c1-arr4)" marker-start="url(#c1-arr4)"/>
+        <text x="700" y="200" font-size="11" text-anchor="end" fill="#333">load/store</text>
+      </svg>
+      <figcaption>Figure 8. Four ISA classes. (a) Stack: the ALU uses the top of an implicit stack. (b) Accumulator: one implicit register plus one memory operand. (c) Register-memory: one register operand and one memory operand. (d) Load-store: the ALU touches only registers, and memory is reached only by loads and stores.</figcaption>
+    </figure>
+
+    <h3>Stack ISA</h3>
+    <p>A stack architecture keeps operands on an implicit stack. The top of stack (TOS) is the implicit source and destination of arithmetic, so <code>Add</code> names no operands at all. Push and Pop name one memory operand.</p>
+<pre><code>Push A   // S[++TOS] = Mem[A]
+Push B   // S[++TOS] = Mem[B]
+Add      // T1 = S[TOS--]; T2 = S[TOS--]; S[++TOS] = T1 + T2
+Pop  C   // Mem[C] = S[TOS--]</code></pre>
+    <p>The x86 floating-point unit (x87) uses a register stack. This complicates pipelining, because every instruction implicitly depends on the stack top.</p>
+
+    <h3>Accumulator ISA</h3>
+    <p>An accumulator architecture has one implicit register, the accumulator, which is both a source and the destination. The other source is named explicitly.</p>
+<pre><code>Load  A  // Acc &lt;= Mem[A]
+Add   B  // Acc &lt;= Acc + Mem[B]
+Store C  // Mem[C] &lt;= Acc</code></pre>
+    <p>The single accumulator is a bottleneck, because every computation must pass through it. x86 integer arithmetic keeps accumulator traces: some forms of add, multiply, divide and compare implicitly use one register.</p>
+
+    <h3>Register-based ISAs</h3>
+    <p>Most ISAs today use a set of general-purpose registers with explicit operands, which gives fast temporary storage under compiler control. There are two variants. In a <strong>register-memory</strong> ISA an arithmetic instruction may take one operand directly from memory. In a <strong>register-register</strong> or <strong>load-store</strong> ISA, arithmetic uses only registers, and memory is accessed only through separate load and store instructions.</p>
+    <div class="table-wrap"><table>
+        <tr><th>Register-memory</th><th>Register-register (load-store)</th></tr>
+        <tr><td><code>Load  R1, A</code></td><td><code>Load  R1, A</code></td></tr>
+        <tr><td><code>Add   R3, R1, B</code></td><td><code>Load  R2, B</code></td></tr>
+        <tr><td><code>Store R3, C</code></td><td><code>Add   R3, R1, R2</code></td></tr>
+        <tr><td></td><td><code>Store R3, C</code></td></tr>
+    </table></div>
+    <p>The load-store version needs four instructions instead of three, but each is simpler. This is the RISC versus CISC trade-off in miniature.</p>
+
+    <h3>Addressing modes</h3>
+    <p>An addressing mode describes how a memory instruction computes its effective address. In the examples, Mem[x] is the memory word at address x, and d is the access size in bytes.</p>
+    <div class="table-wrap"><table>
+        <tr><th>Mode</th><th>Example</th><th>Meaning</th></tr>
+        <tr><td>Base + displacement</td><td><code>Load R4, 100(R1)</code></td><td>R4 &larr; Mem[R1 + 100]</td></tr>
+        <tr><td>Register indirect</td><td><code>Load R4, (R1)</code></td><td>R4 &larr; Mem[R1]</td></tr>
+        <tr><td>Indexed</td><td><code>Load R4, (R1+R2)</code></td><td>R4 &larr; Mem[R1 + R2]</td></tr>
+        <tr><td>Direct (absolute)</td><td><code>Load R4, (1001)</code></td><td>R4 &larr; Mem[1001]</td></tr>
+        <tr><td>Memory indirect</td><td><code>Load R4, @(R3)</code></td><td>R4 &larr; Mem[Mem[R3]]</td></tr>
+        <tr><td>Autoincrement</td><td><code>Load R4, (R2)+</code></td><td>R4 &larr; Mem[R2]; then R2 &larr; R2 + d</td></tr>
+        <tr><td>Scaled</td><td><code>Load R4, 4(R2)[R3]</code></td><td>R4 &larr; Mem[4 + R2 + R3 &times; d]</td></tr>
+    </table></div>
+    <p>RISC ISAs support few modes, mainly base + displacement, while CISC ISAs support many.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="risc-cisc">RISC versus CISC</h2>
+
+    <div class="table-wrap"><table>
+        <tr><th>Reduced Instruction Set Computer (RISC)</th><th>Complex Instruction Set Computer (CISC)</th></tr>
+        <tr><td>All RISC ISAs are register-register (load-store)</td><td>IBM 360, Intel x86 and Motorola 68K are register-memory</td></tr>
+        <tr><td>Simple implementation: fixed 32-bit format, efficient pipelines</td><td>Simpler compilers: many addressing modes and instructions</td></tr>
+        <tr><td>The compiler does the hard work</td><td>High code density, complex microarchitecture</td></tr>
+        <tr><td>Example: Arm, dominant in phones and tablets</td><td>Example: x86, dominant in laptops, desktops and servers</td></tr>
+    </table></div>
+
+    <p>The Iron Law shows the trade-off. A CISC program uses fewer, more powerful instructions, so its instruction count is lower. But each instruction takes more cycles on average, and the more complex logic tends to lengthen the clock period. A RISC program executes more instructions, but each is simple: low CPI and a short cycle.</p>
+    <div class="table-wrap"><table>
+        <tr><th></th><th>Instructions / program</th><th>Cycles / instruction</th><th>Seconds / cycle</th></tr>
+        <tr><td>CISC</td><td>Lower</td><td>Higher</td><td>Higher</td></tr>
+        <tr><td>RISC</td><td>Higher</td><td>Lower</td><td>Lower</td></tr>
+    </table></div>
+
+    <h3>The debate and its resolution</h3>
+    <p>The RISC argument held that CISC is fundamentally handicapped: for a given technology, a RISC implementation will always be faster and more energy-efficient. The CISC rebuttal had three parts. CISC's flaws are not fundamental and can be fixed with more transistors. Moore's law would narrow the gap: a good pipeline needed about 100K transistors for RISC versus 300K for CISC, a difference that shrinks to nothing on a chip with millions of transistors. And software costs dominate, so <strong>compatibility</strong> with existing binaries is paramount.</p>
+    <p>In practice the two converged. Modern x86 processors decode each CISC instruction into one or more internal RISC-like <strong>micro-operations</strong> (micro-ops) and pipeline those. Decoding costs a couple of extra pipeline stages and a few hundred thousand transistors. That overhead is minimal in a processor with 20-stage pipelines and 55 million transistors. The Pentium 4 even cached decoded micro-ops to skip the decoding step. Separating an external ISA from an internal one can be an advantage: the external ISA stays fixed for compatibility, while the internal ISA can change every generation. NVIDIA GPUs work this way: programs target a stable virtual ISA, which is translated to a native ISA that changes from generation to generation.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="risc-v">RISC-V, Arm servers and Tenstorrent</h2>
+
+    <h3>RISC-V</h3>
+    <p>RISC-V is an open-source ISA that anyone can implement without a license. Its design has four notable features.</p>
+    <ul>
+        <li><strong>Base plus extensions.</strong> A small core instruction set suits low-power designs. Standard optional extensions add features such as floating point. Opcode space is reserved for custom instructions, which makes RISC-V attractive for accelerators.</li>
+        <li><strong>A compact instruction encoding</strong>, suitable for IoT devices.</li>
+        <li><strong>Quadruple-precision floating point</strong>, anticipating the needs of warehouse-scale computers.</li>
+        <li><strong>32-, 64- and 128-bit address spaces.</strong></li>
+    </ul>
+
+    <div class="table-wrap"><table>
+        <caption>A small RISC-V core compared with a comparable Arm core (R/A is the RISC-V to Arm ratio).</caption>
+        <tr><th>ISA</th><th class="num">Width (bits)</th><th class="num">Freq. (GHz)</th><th class="num">Dhrystone (DMIPS/MHz)</th><th class="num">Area, no caches (mm²)</th><th class="num">Area, 16 KB caches (mm²)</th><th class="num">Area efficiency (DMIPS/MHz/mm²)</th><th class="num">Dynamic power (mW/MHz)</th></tr>
+        <tr><td>Arm</td><td class="num">32</td><td class="num">&gt;1</td><td class="num">1.57</td><td class="num">0.27</td><td class="num">0.53</td><td class="num">3.0</td><td class="num">&lt;0.080</td></tr>
+        <tr><td>RISC-V</td><td class="num">64</td><td class="num">&gt;1</td><td class="num">1.72</td><td class="num">0.14</td><td class="num">0.39</td><td class="num">4.4</td><td class="num">0.034</td></tr>
+        <tr><td>R/A</td><td class="num">2</td><td class="num">1</td><td class="num">1.1</td><td class="num">0.5</td><td class="num">0.7</td><td class="num">1.5</td><td class="num">&ge;0.4</td></tr>
+    </table></div>
+    <p>Although the RISC-V core is 64-bit, it is about half the area of the 32-bit Arm core without caches, about 10% faster per MHz, about 1.5 times more area-efficient, and uses less dynamic power per MHz.</p>
+
+    <h3>Arm in the datacenter</h3>
+    <p>RISC ISAs are no longer confined to phones. Amazon's Graviton processors, Ampere's server CPUs and NVIDIA's Grace CPU are Arm-based server processors. The Grace superchip pairs two Grace CPUs, each with LPDDR5X memory at 500 GB/s, connected by NVLink-C2C at 900 GB/s.</p>
+
+    <h3>Tenstorrent: RISC-V as accelerator glue</h3>
+    <p>Tenstorrent's AI accelerator shows how an open ISA enables domain-specific hardware. The chip is a grid of tiles, mostly <strong>Tensix</strong> compute cores, with DRAM-controller tiles, Ethernet tiles and a column of general-purpose CPUs. It uses two kinds of RISC-V core.</p>
+
+    <div class="table-wrap"><table>
+        <caption>The two RISC-V core types on a Tenstorrent chip.</caption>
+        <tr><th></th><th>"Baby" RISC-V</th><th>"Big" RISC-V</th></tr>
+        <tr><td>Count</td><td>752 (inside the Tensix tiles)</td><td>16 (4 clusters of 4)</td></tr>
+        <tr><td>Core</td><td>32-bit; integer multiply/divide; FP32/BFLOAT16 floating point; one 128-bit vector unit per Tensix</td><td>64-bit, dual-issue, in-order</td></tr>
+        <tr><td>Memory</td><td>4 KB I-cache, 8 KB data scratchpad</td><td>32 KB L1 I-cache (2-way), 32 KB L1 D-cache (4-way), 128 KB L2 and 2 MB L3 per CPU</td></tr>
+        <tr><td>Role</td><td>Control the compute, data-movement and storage engines</td><td>Run Linux; act as the on-device host for the accelerator</td></tr>
+    </table></div>
+
+    <p>Each Tensix tile contains five baby RISC-V cores, two network routers, a large compute block and L1 memory. The baby cores do little arithmetic themselves. Each runs a small user kernel that drives one engine: one feeds the tile math engine, one the vector math engine, others the routers, the Ethernet controller or a DRAM bank controller. Small, simple, programmable cores orchestrate large fixed-function compute units. Chapter 9 returns to accelerator design.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="summary">Summary</h2>
+    <ul>
+        <li>Single-thread performance grew about 52% per year (2x every 1.5 years) until about 2003, then slowed as Dennard scaling ended and Moore's law slowed. DRAM cost, disk cost and power efficiency also plateaued.</li>
+        <li>Demand keeps growing (dense language models grew about 10x per year), and computing faces new constraints: hardware security, power, water and carbon (about 4% of global emissions). Architecture innovation, especially domain-specific and heterogeneous hardware, is the response.</li>
+        <li>The course themes are parallelism (task, core, instruction, data), trade-offs (performance, power, energy, cost) and co-design across the stack.</li>
+        <li>Measure execution time on real or representative workloads. GHz, MIPS and peak FLOPS mislead.</li>
+        <li>Iron Law: $T = IC \times CPI \times T_{clk}$. IC depends on the program, ISA and compiler; CPI on the compiler and microarchitecture; $T_{clk}$ on technology and circuits. Do not assume any term stays fixed.</li>
+        <li>Speedup of A over B is $T_B/T_A$. Add times, not rates. Use the arithmetic mean for times, the harmonic mean for rates and the geometric mean for ratios.</li>
+        <li>Amdahl's law: $\text{Speedup} = 1/((1-F) + F/S) \le 1/(1-F)$. Make the common case fast. In datacenters, the common case is the "datacenter tax" (about 25-27% of cycles), not any single application.</li>
+        <li>The ISA is the timing-independent contract between software and hardware, built on a sequential model ordered by the PC.</li>
+        <li>ISA design choices include fixed versus variable instruction length, operand location (stack, accumulator, register-memory, load-store), addressing modes and data types. DRAM accesses cost about 200 times an ALU operation in energy.</li>
+        <li>RISC trades a higher instruction count for lower CPI and cycle time. Modern CISC processors translate to RISC-like micro-ops, so compatibility, not the ISA style, decides. Open ISAs such as RISC-V make custom accelerators like Tenstorrent's practical.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="practice">Practice questions</h2>
+
+    <details class="qa"><summary>Program P runs 10 billion instructions with CPI 1.5 on a 2 GHz processor. What is its execution time? A redesign raises the clock to 2.5 GHz but CPI rises to 2.0. Is it faster?</summary>
+        <p>Original: $T = 10^{10} \times 1.5 / (2 \times 10^9) = 7.5$ s. Redesign: $T = 10^{10} \times 2.0 / (2.5 \times 10^9) = 8.0$ s. The redesign is slower: its speedup is $7.5/8.0 = 0.94$. The higher frequency does not make up for the higher CPI.</p>
+    </details>
+
+    <details class="qa"><summary>Machine A takes 5 s on Program 1 and 3 s on Program 2. Machine B takes 4 s and 6 s. What is the speedup of A over B on each program, the arithmetic mean of those speedups, and the speedup on the combined workload?</summary>
+        <p>Program 1: $4/5 = 0.8\times$. Program 2: $6/3 = 2\times$. Arithmetic mean: $(0.8 + 2)/2 = 1.4\times$. Combined workload: $(4+6)/(5+3) = 1.25\times$. The combined-workload number reflects actual total time; the arithmetic mean of ratios overstates the gain.</p>
+    </details>
+
+    <details class="qa"><summary>A program spends 95% of its time in code that an enhancement speeds up by 1.1x. An alternative speeds up the remaining 5% by 10x. Which is better, and what if the second enhancement were infinitely fast?</summary>
+        <p>First: $1/(0.05 + 0.95/1.1) = 1.094$. Second: $1/(0.95 + 0.05/10) = 1.047$. With infinite speedup on the 5%: $1/0.95 = 1.052$. The first option wins in every case, because it improves the common case.</p>
+    </details>
+
+    <details class="qa"><summary>80% of a program can be parallelized perfectly. What is the maximum speedup on any number of processors, and the speedup on 8 processors?</summary>
+        <p>Maximum: $1/(1-0.8) = 5\times$. On 8 processors: $1/(0.2 + 0.8/8) = 1/(0.2 + 0.1) = 3.33\times$. The serial 20% caps the speedup.</p>
+    </details>
+
+    <details class="qa"><summary>A computer reaches 400 MIPS at 2 GHz. What is its CPI? Why might a computer with lower MIPS still be faster on the same program?</summary>
+        <p>$\text{MIPS} = f / (CPI \times 10^6)$, so $CPI = 2 \times 10^9 / (400 \times 10^6) = 5$. A machine with a different ISA may need fewer instructions for the same program (for example, one CISC instruction replacing several RISC ones), so it can finish sooner despite a lower instruction rate. MIPS ignores instruction count.</p>
+    </details>
+
+    <details class="qa"><summary>A server handles 100 requests/s on workload X and 300 requests/s on workload Y, processing equal numbers of requests from each. What is its average throughput?</summary>
+        <p>Throughput is a rate, so use the harmonic mean: $2 / (1/100 + 1/300) = 2 / (4/300) = 150$ requests/s, not the arithmetic mean of 200. Check: 300 requests (150 of each) take $1.5 + 0.5 = 2$ s, which is 150 requests/s.</p>
+    </details>
+
+    <details class="qa"><summary>Write C = A + B for a stack, an accumulator, a register-memory and a load-store ISA. How many instructions does each need?</summary>
+        <p>Stack: Push A, Push B, Add, Pop C (4). Accumulator: Load A, Add B, Store C (3). Register-memory: Load R1,A; Add R3,R1,B; Store R3,C (3). Load-store: Load R1,A; Load R2,B; Add R3,R1,R2; Store R3,C (4). Load-store needs the most instructions, but each is simple and easy to pipeline.</p>
+    </details>
+
+    <details class="qa"><summary>Explain the RISC versus CISC trade-off in terms of the Iron Law, and why the debate "doesn't matter much" today.</summary>
+        <p>CISC lowers instruction count but raises CPI and usually the clock period. RISC raises instruction count but lowers CPI and the clock period. Modern x86 processors decode CISC instructions into RISC-like micro-ops at a small cost in pipeline stages and transistors, so their execution cores look like RISC cores. Compatibility with existing software then decides which ISA a product uses.</p>
+    </details>
+
+    <details class="qa"><summary>What are the trade-offs between fixed-length and variable-length instruction encodings?</summary>
+        <p>Fixed length (usually 32 bits) makes fetch and decode simple: the next PC is PC + 4 and fields are in fixed positions. The cost is lower code density. Variable length packs common instructions into fewer bytes (higher density, smaller instruction caches), but finding instruction boundaries makes fetch and decode complex.</p>
+    </details>
+
+    <details class="qa"><summary>Why is "peak FLOPS" a misleading metric? Use the A100 as an example.</summary>
+        <p>Peak FLOPS is the number of floating-point pipelines times the clock rate, a rate real code rarely sustains, especially when memory accesses are the bottleneck. Vendors also quote different precisions and sparsity assumptions: the A100's peak ranges from 9.7 TFLOPS (FP64) to 1248 TOPS (INT8 with sparsity), a 128x spread for one chip.</p>
+    </details>
+
+    <details class="qa"><summary>What is the "datacenter tax," and why is it a better optimization target than the hottest application?</summary>
+        <p>It is the 25-27% of Google's fleet cycles spent in six shared building blocks: memmove, RPC, protobuf, hashing, memory allocation and compression. The hottest single binary is only 9.9% of cycles, and the top 50 binaries only about 60%. By Amdahl's law, accelerating functions common to every service affects a much larger fraction of the total.</p>
+    </details>
+
+    <details class="qa"><summary>A designer says a new feature reduces CPI by 20%, so the processor will be 20% faster. What could go wrong?</summary>
+        <p>The claim holds IC and $T_{clk}$ fixed. The feature might lengthen the critical path (a longer cycle time, since designs only have about 12-20 FO4 delays per cycle), or require compiler changes that alter the instruction count. Also, a 20% CPI reduction gives a $1/0.8 = 1.25\times$ speedup, not 1.2x, if nothing else changes.</p>
+    </details>
+
+    <details class="qa"><summary>What did Dennard scaling provide, and why did its end push the industry toward multicore and specialized hardware?</summary>
+        <p>When transistors shrank, voltage and current shrank too, so power per transistor fell as fast as density rose and power density stayed constant. Each generation gave faster clocks at the same power. Once voltage could no longer scale, raising frequency or packing in more active transistors increased power density beyond what chips could cool. Performance had to come instead from parallelism (more cores at moderate frequency) and from specialized, more efficient hardware.</p>
+    </details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+        <h4>Problem 1: Which Iron Law term moved?</h4>
+        <p>A program executes $4 \times 10^9$ instructions with an average CPI of 1.25 on a processor clocked at 2.5 GHz. See <a href="#iron-law">the Iron Law</a>.</p>
+        <ol type="a">
+            <li>What is its execution time? If you cannot give a number, write the method.</li>
+            <li>A new compiler produces 15% fewer instructions, but the instructions it picks are slower on average, so CPI rises to 1.40. The clock is unchanged. What is the new execution time and the speedup?</li>
+            <li>Separately (the original compiler, so the original instruction count), a hardware feature lowers CPI by 12% but adds logic to one pipeline stage and lengthens the clock period by 15%. Is the processor faster? By how much may the clock period grow before this feature stops being worth it?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> $T = IC \times CPI / f = (4 \times 10^9)(1.25) / (2.5 \times 10^9\ \text{Hz}) = 2.0$ s.</p>
+            <p><strong>(b)</strong> The new instruction count is $0.85 \times 4 \times 10^9 = 3.4 \times 10^9$. Then $T = (3.4 \times 10^9)(1.40)/(2.5 \times 10^9) = 1.904$ s. The speedup is $2.0/1.904 = 1.05$. Equivalently, the time scales by $0.85 \times (1.40/1.25) = 0.85 \times 1.12 = 0.952$. The instruction-count saving is mostly given back through CPI.</p>
+            <p><strong>(c)</strong> The new time is $2.0 \times 0.88 \times 1.15 = 2.0 \times 1.012 = 2.024$ s. The speedup is $2.0/2.024 = 0.988$, so the feature makes the processor about 1.2% slower. The feature pays off only if $0.88 \times (1 + x) &lt; 1$, which means $1 + x &lt; 1/0.88 = 1.136$. The clock period may grow by at most about 13.6% (the clock must stay above $2.5/1.136 = 2.2$ GHz).</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Judging a change by one term. A 12% lower CPI sounds like a win, but the Iron Law multiplies the three factors, and the longer clock period cancels it. Also, a 12% drop in CPI is a $1/0.88 = 1.136\times$ gain when nothing else changes, not 1.12x.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 2: Choosing the right mean</h4>
+        <p>A new machine is measured against an old one on three programs. The speedups of the new machine over the old one are 4, 2 and 0.25. A separate test reads three files of equal size (1 GB each) from a storage device at 200, 100 and 50 MB/s. See <a href="#speedup">speedup and summarizing results</a>.</p>
+        <ol type="a">
+            <li>Which kind of mean summarizes the three speedups, and what is its value? What does the arithmetic mean claim, and why is that answer unreliable?</li>
+            <li>Which kind of mean gives the average read rate for the three files? Compute it, and check it against the total time for the 3 GB.</li>
+            <li>Give one reason the geometric mean is the standard choice for speedups.</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> Speedups are unitless ratios, so use the geometric mean: $\sqrt[3]{4 \times 2 \times 0.25} = \sqrt[3]{2} = 1.26$. The arithmetic mean is $(4 + 2 + 0.25)/3 = 2.08$, which claims the new machine is more than twice as fast. It is unreliable because it is not symmetric: the same measurements expressed as old over new are 0.25, 0.5 and 4, whose arithmetic mean is 1.58, so the arithmetic mean would say each machine is faster than the other. The geometric mean of the reversed ratios is $\sqrt[3]{0.5} = 0.79 = 1/1.26$, which is consistent.</p>
+            <p><strong>(b)</strong> Read rate is a rate (inversely proportional to time), so use the harmonic mean: $3 / (1/200 + 1/100 + 1/50) = 3/0.035 = 85.7$ MB/s. The arithmetic mean, 116.7 MB/s, is too high. Check: the three reads take $1000/200 + 1000/100 + 1000/50 = 5 + 10 + 20 = 35$ s for 3000 MB, and $3000/35 = 85.7$ MB/s.</p>
+            <p><strong>(c)</strong> The ranking of machines under the geometric mean does not depend on which machine is used as the reference, which is exactly what failed for the arithmetic mean in part (a).</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>The geometric mean of three numbers is the cube root of their product, not the square root. Here the square root of 2 would give 1.41 instead of 1.26.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 3: Big gain on the small part, or small gain on the big part?</h4>
+        <p>In a program, 30% of the original execution time is in a loop nest that an accelerator can speed up. The other 70% is serial code. Option A speeds up the loop nest by 20x. Option B makes the serial code 25% faster (it takes $1/1.25$ of its old time). See <a href="#amdahl">Amdahl's law</a>.</p>
+        <ol type="a">
+            <li>Compute the overall speedup of each option. Which is better?</li>
+            <li>What overall speedup does Option A approach if the loop nest became infinitely fast?</li>
+            <li>How much faster must the serial code become (the factor $S$ for the serial 70%) for Option B to match Option A?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> Option A: $F = 0.3$, $S = 20$, so speedup $= 1/(0.7 + 0.3/20) = 1/0.715 = 1.40$. Option B: $F = 0.7$, $S = 1.25$, so speedup $= 1/(0.3 + 0.7/1.25) = 1/(0.3 + 0.56) = 1/0.86 = 1.16$. Option A is better, even though the part it accelerates is small, because its gain is so large.</p>
+            <p><strong>(b)</strong> With $S \to \infty$ the loop nest takes no time, and the speedup approaches $1/(1 - F) = 1/0.7 = 1.43$. The 70% of serial code caps it, and 20x already reaches 1.40 of that 1.43.</p>
+            <p><strong>(c)</strong> Set $1/(0.3 + 0.7/S) = 1.3986$, so $0.3 + 0.7/S = 0.715$ and $S = 0.7/0.415 = 1.69$. The serial code must become about 69% faster. Option B would match even Option A's infinite-speedup limit (1.43) at $S = 0.7/(0.7 - 0.3) = 1.75$.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>"25% faster" means the serial part takes $1/1.25 = 0.8$ of its old time, not 0.75. Using 0.75 would give $1/(0.3 + 0.525) = 1.21$ and wrongly make Option B look closer to Option A.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 4: ISA or implementation?</h4>
+        <p>For each feature, say whether it is part of the ISA (the architecture) or of the implementation (the microarchitecture), with a one-line reason. See <a href="#isa">what an ISA defines</a>.</p>
+        <ol type="a">
+            <li>The processor has 32 general-purpose registers that instructions can name.</li>
+            <li>The pipeline has 14 stages.</li>
+            <li>Loads compute their address as a base register plus a constant displacement.</li>
+            <li>The L1 data cache holds 32 KB.</li>
+            <li>Every instruction is exactly 32 bits long.</li>
+            <li>The clock runs at 3 GHz.</li>
+            <li>There is an instruction that adds two IEEE 754 64-bit floating-point numbers.</li>
+            <li>A branch predictor with two-bit counters guesses branch directions.</li>
+        </ol>
+        <p>Then: (i) the same compiled binary runs on chip X (a 5-stage pipeline at 2 GHz, CPI 1.2) and on chip Y (a 14-stage pipeline at 3.5 GHz, CPI 1.8), both implementing the same ISA. Which Iron Law terms are the same on both chips and which can differ? (ii) For $10^9$ instructions, which chip finishes first, and by what factor?</p>
+        <details class="qa"><summary>Show the answer</summary>
+            <div class="table-wrap"><table>
+                <tr><th>Feature</th><th>Class</th><th>Reason</th></tr>
+                <tr><td>(a) 32 registers</td><td>ISA</td><td>Programs and compilers name registers, so their number is part of the contract.</td></tr>
+                <tr><td>(b) 14 pipeline stages</td><td>Implementation</td><td>Software cannot tell how many stages execute an instruction.</td></tr>
+                <tr><td>(c) Base + displacement loads</td><td>ISA</td><td>An addressing mode defines what the instruction means.</td></tr>
+                <tr><td>(d) 32 KB L1 cache</td><td>Implementation</td><td>A cache changes timing, not the result of any instruction.</td></tr>
+                <tr><td>(e) 32-bit instructions</td><td>ISA</td><td>The instruction length and format are how software encodes programs.</td></tr>
+                <tr><td>(f) 3 GHz clock</td><td>Implementation</td><td>The ISA is timing independent, and the clock period is a physical-design choice.</td></tr>
+                <tr><td>(g) 64-bit FP add</td><td>ISA</td><td>Data types are attributes of the operation, so the supported formats are architectural.</td></tr>
+                <tr><td>(h) Two-bit branch predictor</td><td>Implementation</td><td>Prediction affects speed only. A wrong guess is undone and the program result is the same.</td></tr>
+            </table></div>
+            <p><strong>(i)</strong> The instruction count is the same on both chips: the binary, the input and the ISA fix which instructions execute. CPI (a microarchitecture property, here 1.2 versus 1.8) and the clock period (0.5 ns versus about 0.286 ns) differ.</p>
+            <p><strong>(ii)</strong> Chip X: $T = 10^9 \times 1.2 / (2 \times 10^9) = 0.600$ s. Chip Y: $T = 10^9 \times 1.8 / (3.5 \times 10^9) = 0.514$ s. Chip Y finishes first, by a factor of $0.600/0.514 = 1.17$, even though its CPI is 50% higher, because its clock is 1.75 times faster.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Calling the number of registers or the supported floating-point formats an implementation detail. Anything a program can observe or name is part of the ISA. Anything that changes only timing (clock period, pipeline depth, cache sizes, predictor design) is implementation.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 5: Counting instructions and memory references</h4>
+        <p>Compute $X = (A + B) \times (A \times B)$, where A, B and X are memory locations and the machine has a single add and a single multiply operation. Use the code forms from <a href="#isa-classes">the ISA classes section</a>. For the stack machine, <code>Push</code> and <code>Pop</code> name memory and <code>Add</code> and <code>Mul</code> use the top of stack. The accumulator machine has one register, so it must save one intermediate result to a memory temporary T. The register-memory machine allows one memory operand per arithmetic instruction (for example <code>Add R2, R1, B</code>) and has enough registers.</p>
+        <ol type="a">
+            <li>Write the code for the stack, accumulator, register-memory and load-store ISAs, and count the instructions in each.</li>
+            <li>Count the data memory references (reads and writes of A, B, X and T) for each.</li>
+            <li>Which ISA needs the fewest memory references, and why does that matter?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <div class="table-wrap"><table>
+                <tr><th>ISA</th><th>Code</th><th class="num">Instructions</th><th class="num">Memory references</th></tr>
+                <tr><td>Stack</td><td><code>Push A</code>; <code>Push B</code>; <code>Add</code>; <code>Push A</code>; <code>Push B</code>; <code>Mul</code>; <code>Mul</code>; <code>Pop X</code></td><td class="num">8</td><td class="num">5</td></tr>
+                <tr><td>Accumulator</td><td><code>Load A</code>; <code>Add B</code>; <code>Store T</code>; <code>Load A</code>; <code>Mul B</code>; <code>Mul T</code>; <code>Store X</code></td><td class="num">7</td><td class="num">7</td></tr>
+                <tr><td>Register-memory</td><td><code>Load R1, A</code>; <code>Add R2, R1, B</code>; <code>Mul R3, R1, B</code>; <code>Mul R4, R2, R3</code>; <code>Store R4, X</code></td><td class="num">5</td><td class="num">4</td></tr>
+                <tr><td>Load-store</td><td><code>Load R1, A</code>; <code>Load R2, B</code>; <code>Add R3, R1, R2</code>; <code>Mul R4, R1, R2</code>; <code>Mul R5, R3, R4</code>; <code>Store R5, X</code></td><td class="num">6</td><td class="num">3</td></tr>
+            </table></div>
+            <p>Tracing each version with A = 3 and B = 5 gives $X = 8 \times 15 = 120$ every time. Memory references: the stack machine touches A twice, B twice and X once (5). The accumulator machine touches A twice, B twice, T twice and X once (7). The register-memory machine touches A once, B twice, and X once (4). The load-store machine touches A, B and X once each (3).</p>
+            <p><strong>(c)</strong> The load-store ISA needs the fewest memory references because it keeps A and B in registers after loading them once. That matters because a DRAM access costs about 200 times the energy of an ALU operation (<a href="#isa-data">Figure 7</a>), so fewer memory references save energy and time even though the load-store code has one more instruction than register-memory code.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Equating "most instructions" with "slowest". The load-store ISA does not have the most instructions here (the stack machine has 8), and it makes the fewest memory references. Its instructions are also simple, which suits pipelining.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 6: RISC versus CISC with numbers</h4>
+        <p>One benchmark compiled for two machines. The CISC machine executes $4.0 \times 10^8$ instructions at CPI 3.5 with a 1.6 GHz clock. The RISC machine executes $7.0 \times 10^8$ instructions at CPI 1.3 with a 2.0 GHz clock. See <a href="#risc-cisc">RISC versus CISC</a>.</p>
+        <ol type="a">
+            <li>Compute the execution time of each machine and the speedup of the RISC machine.</li>
+            <li>Compute the MIPS rating of each. Does MIPS rank the machines correctly?</li>
+            <li>How many instructions could the RISC program contain before the two machines tie?</li>
+            <li>Modern x86 processors are CISC, yet their pipelines resemble RISC pipelines. How?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> CISC: $T = (4.0 \times 10^8)(3.5)/(1.6 \times 10^9) = 0.875$ s. RISC: $T = (7.0 \times 10^8)(1.3)/(2.0 \times 10^9) = 0.455$ s. The RISC machine is $0.875/0.455 = 1.92\times$ faster. It executes 1.75 times as many instructions, but its CPI is 2.7 times lower and its clock is 1.25 times faster.</p>
+            <p><strong>(b)</strong> $\text{MIPS} = f/(CPI \times 10^6)$. CISC: $1600/3.5 = 457$ MIPS. RISC: $2000/1.3 = 1538$ MIPS. The ranking is correct here (RISC higher), but the ratio is 3.4x against a true speedup of 1.92x, because MIPS ignores that the RISC program needs 1.75 times as many instructions for the same work.</p>
+            <p><strong>(c)</strong> Tie when $IC_{RISC} \times 1.3 / (2.0 \times 10^9) = 0.875$, so $IC_{RISC} = 0.875 \times 2.0 \times 10^9 / 1.3 = 1.35 \times 10^9$ instructions, which is 3.37 times the CISC count.</p>
+            <p><strong>(d)</strong> The processor decodes each CISC instruction into one or more simple internal micro-operations and pipelines those, so the execution core is RISC-like. The external ISA stays fixed for compatibility with existing binaries, and the cost is a couple of extra decode stages and some transistors.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Using MIPS to compare machines with different ISAs. Only execution time of the same program is a fair comparison, and the full Iron Law ($IC$, CPI and clock period together) explains it.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 7: Peak numbers versus measured time</h4>
+        <p>Accelerator X has 64 floating-point pipelines at 1.0 GHz. Accelerator Y has 16 pipelines at 2.0 GHz. Each pipeline can finish one floating-point operation per cycle at peak. A job needs 48 billion floating-point operations. Measured sustained rates on this job are 6.4 GFLOPS for X and 9.6 GFLOPS for Y. See <a href="#metrics">bad metrics</a>.</p>
+        <ol type="a">
+            <li>Compute the peak GFLOPS of each accelerator and the fraction of peak that each sustains.</li>
+            <li>How long does the job take on each? Which accelerator should you buy for this job?</li>
+            <li>X's datasheet also lists 256 GFLOPS for FP16 with structured sparsity, while Y's lists only its FP32 figure. Can those two numbers be compared?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> Peak $=$ pipelines $\times$ clock. X: $64 \times 1.0 = 64$ GFLOPS. Y: $16 \times 2.0 = 32$ GFLOPS. Sustained fractions: X $6.4/64 = 10\%$, Y $9.6/32 = 30\%$.</p>
+            <p><strong>(b)</strong> X: $48/6.4 = 7.5$ s. Y: $48/9.6 = 5.0$ s. Y is $1.5\times$ faster, despite having half of X's peak. Buy Y for this job. The measured execution time on the workload you care about is the metric, not the peak.</p>
+            <p><strong>(c)</strong> No. The two figures count different operations (FP16 with sparsity assumptions versus FP32), just as the A100's peak ranges from 9.7 to 1248 trillion operations per second depending on precision and sparsity. A fair comparison runs the same program and compares execution time.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Ranking machines by peak GFLOPS (or by GHz). Peak is the hardware's ceiling on ideal code. Real kernels, especially memory-bound ones, sustain only a fraction of it, and the fraction differs by machine.</p></div>
+        </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

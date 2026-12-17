@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cheatsheet - ECE 5755 Notes</title>
+    <meta name="description" content="A compact cheatsheet for Cornell ECE 5755: formulas, rules of thumb and numbers from every lecture and lab.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Practice &middot; Cheatsheet</div>
+    <h1>Cheatsheet</h1>
+    <p class="lede">The formulas, rules of thumb and numbers worth memorizing, one line each. Each block links to the chapter that explains it. The page prints on a few sheets.</p>
+
+    <div class="cheat">
+    <section>
+        <h3><a href="01-foundations.html">Performance</a></h3>
+        <ul>
+            <li>Iron Law: $T = IC \times CPI \times T_{clk}$. IC: program, ISA, compiler. CPI: compiler, microarchitecture. $T_{clk}$: technology, circuits.</li>
+            <li>Speedup of A over B $= T_B / T_A$. Compare total time, not per-program ratios (0.8x and 2x per program, 1.25x on total time).</li>
+            <li>Means: arithmetic for times, harmonic $N/\sum(1/x_i)$ for rates, geometric $\sqrt[N]{\prod x_i}$ for ratios.</li>
+            <li>Amdahl: $S = \dfrac{1}{(1-f) + f/s}$, limit $\dfrac{1}{1-f}$. 5% serial on 192 cores: 18.2x (cap 20x). 80x on 100 cores needs $f = 0.9975$.</li>
+            <li>MIPS $= f/(CPI \times 10^6)$; only comparable for the same ISA, compiler and workload. Peak FLOPS is a marketing number; GHz is not performance.</li>
+            <li>Energy per access: ALU 1x, register file 1x, SRAM 6x, DRAM 200x.</li>
+            <li>Datacenter tax: memmove, RPC, protobuf, hashing, allocation and compression take 22-27% of Google's cycles.</li>
+            <li>RISC: more instructions, lower CPI and $T_{clk}$. CISC: fewer instructions, higher CPI; modern x86 cracks into RISC-like micro-ops.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="02-pipelining.html">Pipelining</a></h3>
+        <ul>
+            <li>Five stages: F (I\$, PC+4), D (decode, register read), X (ALU, address, branch), M (D\$), W (register write).</li>
+            <li>Single cycle: CPI 1, $T_{clk}$ set by the slowest instruction (3 ns in the example, not the 1.3 ns average).</li>
+            <li>Pipelining raises throughput, not latency. $N$ instructions on $k$ stages: $k + N - 1$ cycles. Realistic $T_{clk} \approx T_{single}/k + $ latch overhead.</li>
+            <li>$CPI = 1 + \sum$ (stall frequency x stall cycles).</li>
+            <li>Hazards: structural (resource), data (RAW true; WAR, WAW name dependences), control (branches).</li>
+            <li>Forwarding paths MX, WX, WM. A load-use pair still costs 1 stall; fix by scheduling.</li>
+            <li>FP units (latency / initiation interval): add 3/1, multiply 6/1, divide 24/24. Long units bring WAW hazards and out-of-order completion.</li>
+            <li>Branch CPI $= 1 + f_{br} \times f_{mispredict} \times penalty$: 1.3 for predict-not-taken (20% branches, 75% taken, 2 cycles), 1.02 at 95% accuracy.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="03-ilp.html">Prediction and out-of-order</a></h3>
+        <ul>
+            <li>1-bit predictor: two misses per loop exit. 2-bit counter (11 strong T, 10 weak T, 01 weak N, 00 strong N): one miss per exit.</li>
+            <li>BHT: untagged, indexed by low PC bits. Global: history register indexes 2-bit counters. Gshare: history XOR PC. Tournament: a chooser picks local or global.</li>
+            <li>BTB: tagged, looked up in fetch, gives the target. Redirect only if hit AND predicted taken. RAS predicts returns.</li>
+            <li>Spectre: a mispredicted bounds check loads <code>array[secret*4096]</code>; squashing does not undo the cache fill, so timing leaks the secret.</li>
+            <li>Scoreboard: issue (structural, WAW), read operands (RAW), execute, write (WAR). Central control, no forwarding.</li>
+            <li>Tomasulo: reservation stations rename registers (removes WAR and WAW), results broadcast on the CDB. Example: 57 cycles vs 62 for the scoreboard.</li>
+            <li>Top-down level 1: Frontend Bound, Bad Speculation, Backend Bound (Memory or Core Bound), Retiring.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="04-caches.html">Caches</a></h3>
+        <ul>
+            <li>Address = tag | index | offset. Offset $= \log_2 B$, index $= \log_2(C/(B \cdot n))$, tag = the rest. 32 KB direct-mapped, 32 B blocks, 32-bit addresses: 17 / 10 / 5.</li>
+            <li>Doubling associativity at fixed size moves one bit from index to tag. Fully associative: no index.</li>
+            <li>Hit = valid AND stored tag equals address tag.</li>
+            <li>$AMAT = t_{hit} + MR \times MP$. Two levels: $t_1 + MR_1(t_2 + MR_{2,local} \times t_{mem})$.</li>
+            <li>Memory-stall CPI example: $1.1 + 0.3 \times 0.1 \times 50 + 0.5 = 3.1$ (65% of time in memory).</li>
+            <li>3 Cs: compulsory (first touch), capacity (fix with size), conflict (fix with associativity). Coherence adds upgrade and coherence misses.</li>
+            <li>Ping-pong 0,4,0,4...: 8 misses direct-mapped, 2 misses 2-way.</li>
+            <li>Write-back + write-allocate (dirty bit); write-through + no-write-allocate + write buffer. Writes are about 21% of D\$ traffic.</li>
+            <li>LRU costs 1 bit per set at 2-way; random gives about 1.1x LRU's miss rate.</li>
+            <li>Typical: L1 32-192 KB, 3-5 cycles; L2 1-3 MB, 10-17; L3 8-128 MB, 40-90; DRAM 300-500 cycles (80-100 ns); 64 B lines.</li>
+            <li>Memory wall: CPU +55%/yr vs DRAM +7%/yr. GPU FLOPS 3.0x vs DRAM bandwidth 1.6x per 2 years.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="05-vm-dram.html">Virtual memory</a></h3>
+        <ul>
+            <li>VM is a fully associative, write-back cache of disk with software replacement, because a page fault costs $10^6$-$10^7$ cycles.</li>
+            <li>Flat page table size $= (2^{VA}/\text{page}) \times$ PTE size: 4 MB per process for 32-bit, 4 KB pages, 4 B PTEs.</li>
+            <li>x86-64: 48-bit VA = four 9-bit indices + 12-bit offset; a walk is 4 dependent reads. Nested (VM) walk: $(g+1)(h+1) - 1 = 24$.</li>
+            <li>TLB reach = entries x page size (1,536 x 4 KB = 6 MB; with 2 MB pages, 3 GB).</li>
+            <li>VIPT works when cache size / associativity &le; page size (48 KB / 12-way = 4 KB).</li>
+            <li>Homonyms: same VA, different PA (fix with ASIDs). Synonyms: different VA, same PA. Multicore needs TLB shootdowns.</li>
+            <li>Minor fault about 1 &micro;s; major fault 100 &micro;s to 10 ms.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="05-vm-dram.html">DRAM</a></h3>
+        <ul>
+            <li>1T1C cell, destructive read. Row hit = CL (about 15 ns); closed row = tRCD + CL; row conflict = tRP + tRCD + CL (about 45 ns).</li>
+            <li>CL in ns $= CL \times 2000 / \text{MT/s}$: DDR5-4800 CL40 = 16.7 ns.</li>
+            <li>Peak bandwidth = channels x 8 B x MT/s: DDR5-4800 = 38.4 GB/s per channel; 12 x DDR5-6400 = 614 GB/s.</li>
+            <li>Hierarchy: channel &gt; DIMM &gt; rank &gt; chip &gt; bank (own row buffer) &gt; row x column.</li>
+            <li>Refresh every 64 ms costs about 4.5%. ECC: 8 check bits per 64 data bits (SECDED).</li>
+            <li>Open page for streaming, close page for random access. FR-FCFS: row hits first, then oldest.</li>
+            <li>LLM decode: tokens/s $\lesssim$ bandwidth / model bytes (40 GB: 15 tok/s at 614 GB/s, 120 tok/s at 4.8 TB/s).</li>
+            <li>HBM: 1024-bit stack interface, about 1.2 TB/s per HBM3E stack. CXL memory: a CPU-less NUMA node, +70-90 ns.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="06-multicore.html">Parallelism and interconnects</a></h3>
+        <ul>
+            <li>Superscalar N-wide: issue logic $O(N^2)$, bypass $O(N^2 P)$. Two cores at 0.75x speed give 1.5x throughput.</li>
+            <li>Flynn: SISD, SIMD (AVX, GPU warps), MISD (none), MIMD (multicore, clusters).</li>
+            <li>Peak FLOPS = cores x SIMD width x SIMD units x GHz (i7-7700K about 400 GFLOPS; V100 about 16 TFLOPS).</li>
+            <li>AVX2 256-bit (8 floats), AVX-512 (16), NEON 128-bit (4).</li>
+            <li>UMA vs NUMA is the hardware view; shared memory vs message passing is the software view.</li>
+            <li>Bus: bandwidth $\propto 1/P$. Crossbar: $P^2$ switches. Multistage: $\log_k P$ stages. 2D torus: latency $\propto \sqrt{P}$.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="07-coherence-consistency.html">Coherence</a></h3>
+        <ul>
+            <li>Coherence: one write order per location. Consistency: ordering across locations.</li>
+            <li>SWMR: many readers (S) or one writer (M).</li>
+            <li>MSI: I &rarr; S on load, I &rarr; M on store, S &rarr; M on upgrade, M &rarr; S on remote read (write data back), any &rarr; I on remote write.</li>
+            <li>MESI: E on a load with no sharers; E &rarr; M is silent. MOESI: O is dirty and shared; the owner supplies data. Intel uses MESIF, AMD MOESI.</li>
+            <li>Snooping traffic grows as $N^2$ (2.56 GB/s per processor in the example).</li>
+            <li>Directory at the home node; full-map overhead about $P/512$ for 64 B lines. 2 hops from home, 3 hops when another cache owns the line.</li>
+            <li>NVIDIA GPU L1s are not coherent; atomics run at L2.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="07-coherence-consistency.html#consistency">Consistency and locks</a></h3>
+        <ul>
+            <li>SC: program order plus one global order. TSO (x86) relaxes W&rarr;R; PSO also W&rarr;W; weak/RC (Arm, RISC-V, POWER) relaxes all four.</li>
+            <li>Store buffering (SB) r1=r2=0: allowed on TSO and weak. Message passing (MP) r1=1, r2=0: weak only. Load buffering (LB) r1=r2=1: weak only.</li>
+            <li>x86 SB test: 27.8% of runs without a fence, 0 with <code>mfence</code>.</li>
+            <li>Data-race-free programs behave as SC (DRF-SC). A data race in C/C++ is undefined behavior.</li>
+            <li>Acquire: later accesses wait for it. Release: waits for earlier accesses.</li>
+            <li>Locks need an atomic RMW (xchg, CAS, LR/SC). TAS: every spin writes. TTAS: spin on a cached read. Ticket: FIFO. MCS: FIFO, each waiter spins on its own node.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="08-gpus-cuda.html">GPUs and CUDA</a></h3>
+        <ul>
+            <li><code>i = blockIdx.x * blockDim.x + threadIdx.x</code>; blocks $= \lceil n/T \rceil$; guard <code>if (i &lt; n)</code>.</li>
+            <li>Warp = 32 threads in lockstep (SIMT); a block runs on one SM (&le; 1024 threads); blocks must be independent.</li>
+            <li>CPUs reduce latency; GPUs hide it with many warps. Warps needed $\approx (W + L)/W$ (16 for $L = 375$, $W = 25$).</li>
+            <li>Occupancy is limited by registers ($65{,}536 / (32 r)$ warps per SM) and shared memory.</li>
+            <li>Divergence only costs within a warp. Coalesced warp load: 4 x 32 B transactions; stride 32: 32 transactions.</li>
+            <li><code>__syncthreads()</code> is a block barrier; shared-memory tiling cuts global traffic by the tile size.</li>
+            <li>Roofline: $P = \min(P_{peak}, I \times BW)$. H100 ridge about 20 FLOP/B; vector add ($I = 1/12$) reaches about 0.4% of peak.</li>
+            <li>V100: 80 SMs, 15.7 TFLOPS FP32, 900 GB/s. H100 SXM: 132 SMs, 3.35 TB/s.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="09-accelerators-datacenters.html">Accelerators and datacenters</a></h3>
+        <ul>
+            <li>Only about 6% of CPU instruction energy is arithmetic; the rest is instruction and data supply and control.</li>
+            <li>Spectrum CPU &rarr; GPU &rarr; FPGA &rarr; ASIC: flexibility for efficiency (ASIC 100-1000x perf/W).</li>
+            <li>Cost $= NRE + N \times RE$. An ASIC pays off when the TCO gain $k \ge r/(r-1)$, $r = TCO/NRE$.</li>
+            <li>TPU v1: 256x256 8-bit systolic array, 92 TOPS, 34 GB/s DDR3; MLPs and LSTMs are memory bound. Latency limits batching.</li>
+            <li>DRAM access about 1200 pJ per 64 bits vs about 20 pJ per FP op.</li>
+            <li>PUE = facility energy / IT energy (Google 1.09, industry about 1.5). Servers idle at a large fraction of peak power, so aim for energy proportionality.</li>
+            <li>Tail at scale: $P(\text{slow}) = 1 - (1-p)^N$: 63% for $p = 0.01$, $N = 100$. Hedged requests cut p99.9 from 1,800 ms to 74 ms for 2% extra load.</li>
+            <li>99.99% availability is about 52.6 minutes of downtime per year.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3><a href="labs.html">Profiling lessons from the labs</a></h3>
+        <ul>
+            <li>Loop the kernel until it dominates the run; otherwise startup code is what you profile.</li>
+            <li>At -O0 a reduction keeps its sum on the stack: a store-to-load chain makes matmul Core Bound, not memory bound.</li>
+            <li>A random-sign branch (relu) costs about 58% of slots in Bad Speculation; branchless code removes it.</li>
+            <li>i-k-j beats i-j-k by giving independent inner-loop iterations; tiling helps only once the code is memory bound (-O3 vectorized).</li>
+            <li>CSR SpMM speedup is about $1.75/(1 - s)$ at -O0; fixed per-call costs cap it at high sparsity.</li>
+            <li>Partition output rows across threads, pad rows to 64 B to rule out false sharing: 7.7-7.9x on 8 cores.</li>
+            <li>Lab 5: batch tokens so each weight is read once, vectorize, then the forward pass is DRAM-bandwidth bound (77 GB/s).</li>
+            <li>gprof cannot see time inside uninstrumented libraries; use perf record.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3>Numbers to know</h3>
+        <div class="table-wrap"><table>
+            <tr><th>Operation</th><th class="num">Time</th></tr>
+            <tr><td>L1 hit</td><td class="num">about 1.5 ns</td></tr>
+            <tr><td>Branch mispredict</td><td class="num">about 6 ns</td></tr>
+            <tr><td>DRAM access</td><td class="num">about 100 ns</td></tr>
+            <tr><td>Read 1 MB from memory</td><td class="num">12 &micro;s</td></tr>
+            <tr><td>SSD access</td><td class="num">about 100 &micro;s</td></tr>
+            <tr><td>1 MB over 10 GbE</td><td class="num">1 ms</td></tr>
+            <tr><td>Disk seek / 1 MB from disk</td><td class="num">about 10 ms</td></tr>
+            <tr><td>Round trip California to Netherlands</td><td class="num">150 ms</td></tr>
+        </table></div>
+    </section>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

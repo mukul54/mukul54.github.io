@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Branch prediction, speculation and out-of-order execution - ECE 5755 Notes</title>
+    <meta name="description" content="How processors predict branches, execute speculatively, and schedule instructions out of order with scoreboarding and Tomasulo's algorithm, plus top-down analysis of where pipeline slots are lost.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 3 &middot; Lectures 6 to 8</div>
+    <h1>Branch prediction, speculation and out-of-order execution</h1>
+    <p class="lede">A pipelined processor loses most of its potential speed to two kinds of waiting: it does not know where a branch goes, and it cannot run an instruction whose operands are not ready. This chapter covers the hardware that removes both waits. Branch predictors and speculative execution keep the front end fetching useful work. Scoreboarding and Tomasulo's algorithm let the back end run independent instructions out of program order. The chapter closes with the top-down method, which measures how much of each loss remains on a real machine.</p>
+    <div class="toc" id="toc"></div>
+
+    <h2 id="ilp">Instruction-level parallelism</h2>
+    <p><strong>Instruction-level parallelism (ILP)</strong> is the overlap that is possible among instructions of a single thread. It is a major part of CPU performance, and the course groups the techniques that exploit it as follows:</p>
+    <ul>
+        <li>pipelining (<a href="02-pipelining.html">Chapter 2</a>);</li>
+        <li>superscalar, or multiple-instruction, issue: starting more than one instruction per cycle;</li>
+        <li>hardware speculation and dynamic branch prediction, which keep the pipeline fed past branches;</li>
+        <li>dynamic instruction scheduling (scoreboarding, Tomasulo's algorithm, and register renaming), which reorders instructions at run time and removes artificial dependences.</li>
+    </ul>
+    <p>The lectures stress that these techniques fit together. A wide out-of-order core is useless if the front end keeps fetching the wrong instructions, and an accurate predictor is wasted if the back end stalls on every dependence. This chapter covers the predictor half first, then the scheduling half.</p>
+    <p>Recall the three kinds of <strong>hazard</strong>, which are situations that stop the next instruction from executing in its designated clock cycle. A <strong>structural hazard</strong> is a resource conflict: two instructions want the same hardware in the same cycle. A <strong>data hazard</strong> occurs when an instruction depends on the result of an earlier one and the overlap of the pipeline exposes that dependence. A <strong>control hazard</strong> comes from pipelining instructions that change the PC, such as branches and jumps: until the branch resolves, the pipeline does not know which instruction comes next.</p>
+
+    <h2 id="branch-cost">Control hazards and the cost of branches</h2>
+    <p>Consider ordinary code such as</p>
+<pre><code>if (1 == a) {
+    b = 5;
+    ...
+} else {
+    b = func(x, y);
+}</code></pre>
+    <p>The compiled code contains a conditional branch whose outcome depends on <code>a</code>. In the classic five-stage pipeline (fetch, decode, execute, memory, writeback), the branch comparator and the target adder sit in the execute stage, so a branch is <strong>resolved</strong> only at the end of X. By then two younger instructions have already entered the pipeline: one is in the F/D latch and one is in the D/X latch. The lectures make the point that almost every design decision in a processor changes depending on whether you assume perfect or realistic branch prediction.</p>
+
+    <h3>Options: wait or guess</h3>
+    <p>The pipeline has two choices. It can wait until every branch resolves, which costs two cycles on every branch. Or it can keep fetching past the branch before the outcome is known, which is a form of prediction. The simplest prediction is <strong>predict not-taken</strong>: at fetch time the hardware cannot even tell that an instruction is a branch, so it naturally fetches PC+4. If the branch turns out to be taken, the two instructions fetched after it are wrong and must be removed.</p>
+
+    <h3>Recovery by flushing</h3>
+    <p><strong>Flushing</strong> replaces the wrong-path instructions in F/D and D/X with NOPs (bubbles) and redirects fetch to the branch target. This is safe because neither instruction has reached the memory or writeback stage, so neither has written permanent state (the register file or data memory). The cost is a two-cycle penalty for every taken branch, shown in Figure 1.</p>
+
+    <figure>
+      <svg viewBox="0 0 700 230" width="700" role="img" aria-label="Pipeline timing of a taken branch with two flushed instructions">
+        <defs>
+          <marker id="c3-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="13" fill="#333">
+          <text x="20" y="24" font-weight="600">Instruction</text>
+          <text x="295" y="24" text-anchor="middle">1</text>
+          <text x="355" y="24" text-anchor="middle">2</text>
+          <text x="415" y="24" text-anchor="middle">3</text>
+          <text x="475" y="24" text-anchor="middle">4</text>
+          <text x="535" y="24" text-anchor="middle">5</text>
+          <text x="595" y="24" text-anchor="middle">6</text>
+          <text x="655" y="24" text-anchor="middle">7</text>
+          <text x="255" y="24" text-anchor="end" font-size="12" fill="#666">cycle:</text>
+          <text x="20" y="62">branch (taken)</text>
+          <text x="20" y="102">PC+4 (wrong path)</text>
+          <text x="20" y="142">PC+8 (wrong path)</text>
+          <text x="20" y="182">branch target</text>
+        </g>
+        <g font-size="13" text-anchor="middle" fill="#333">
+          <rect x="270" y="42" width="50" height="28" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="295" y="61">F</text>
+          <rect x="330" y="42" width="50" height="28" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="355" y="61">D</text>
+          <rect x="390" y="42" width="50" height="28" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="415" y="61">X</text>
+          <rect x="450" y="42" width="50" height="28" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="475" y="61">M</text>
+          <rect x="510" y="42" width="50" height="28" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="535" y="61">W</text>
+          <rect x="330" y="82" width="50" height="28" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="355" y="101">F</text>
+          <rect x="390" y="82" width="50" height="28" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="415" y="101">D</text>
+          <rect x="450" y="82" width="170" height="28" fill="#f2f2f2" stroke="#888" stroke-width="1.5" stroke-dasharray="4 3"/><text x="535" y="101" fill="#666">flushed (NOP)</text>
+          <rect x="390" y="122" width="50" height="28" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="415" y="141">F</text>
+          <rect x="450" y="122" width="230" height="28" fill="#f2f2f2" stroke="#888" stroke-width="1.5" stroke-dasharray="4 3"/><text x="565" y="141" fill="#666">flushed (NOP)</text>
+          <rect x="450" y="162" width="50" height="28" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="475" y="181">F</text>
+          <rect x="510" y="162" width="50" height="28" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="535" y="181">D</text>
+          <rect x="570" y="162" width="50" height="28" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="595" y="181">X</text>
+          <rect x="630" y="162" width="50" height="28" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="655" y="181">M</text>
+        </g>
+        <line x1="440" y1="36" x2="440" y2="200" stroke="#b5523b" stroke-width="1.5" stroke-dasharray="5 4"/>
+        <text x="440" y="218" text-anchor="middle" font-size="12" fill="#b5523b">branch resolves at end of X: flush F/D and D/X</text>
+      </svg>
+      <figcaption>Figure 1. A taken branch under predict-not-taken. The branch resolves at the end of execute (cycle 3). The two instructions already fetched are flushed, and the correct target is fetched in cycle 4, a penalty of two cycles.</figcaption>
+    </figure>
+
+    <h3>How much do branches cost?</h3>
+    <p>The cost of control hazards is the base CPI plus the stall cycles that branches add per instruction:</p>
+    $$\text{CPI} = \text{CPI}_{\text{base}} + f_{\text{branch}} \times (\text{misprediction rate}) \times (\text{misprediction penalty})$$
+    <p>Here $f_{\text{branch}}$ is the fraction of instructions that are branches, the misprediction rate is the fraction of branches the hardware guesses wrong, and the penalty is the number of cycles lost per wrong guess (2 in Figure 1).</p>
+
+    <div class="box example"><span class="box-title">Worked example: branch CPI without and with prediction</span>
+      <p>Take an instruction mix of 20% branches, 20% loads, 10% stores and 50% other instructions, with 75% of branches taken and a two-cycle penalty per wrong guess.</p>
+      <p><strong>Predict not-taken.</strong> Every taken branch is a misprediction, so the misprediction rate is 0.75:</p>
+      $$\text{CPI} = 1 + 0.20 \times 0.75 \times 2 = 1.3$$
+      <p>Branches slow this machine down by 30%, and a deeper pipeline makes it worse because branches resolve later and the penalty grows.</p>
+      <p><strong>Dynamic prediction with 95% accuracy.</strong> Now only 5% of branches are mispredicted:</p>
+      $$\text{CPI} = 1 + 0.20 \times 0.05 \times 2 = 1.02$$
+      <p>Good prediction recovers almost all of the lost performance, which is why the rest of this half of the chapter is about predictors.</p>
+    </div>
+
+    <h2 id="speculation">Speculative execution</h2>
+    <p><strong>Speculative execution</strong> means executing beyond branch boundaries before the branch is resolved. When the speculation is correct, the stall is avoided and results are computed early, so performance improves. When it is incorrect, the hardware must abort (squash) the wrong-path instructions, which adds complexity, and it must undo any state changes they made, which adds even more. The performance gain therefore has to be weighed against the penalty, and the accuracy of speculation is exactly the accuracy of the branch predictor.</p>
+    <p>A <strong>dynamic</strong> branch predictor monitors branch behavior while the program runs and uses that history to predict future executions of the same branch. Figure 5, later in the chapter, shows the fetch-stage part of it: a branch predictor (BP) block in the fetch stage chooses the next fetch address, the predicted target travels down the pipeline next to the instruction, and a comparator in execute checks the guess against the real outcome. On a mismatch, the pipeline flushes F/D and D/X as in Figure 1 and redirects fetch. In short, the hardware guesses the outcome and starts fetching from the guessed address.</p>
+    <p>Executing a branch involves two separate predictions:</p>
+    <ol>
+        <li><strong>Direction</strong>: will the condition be taken or not taken?</li>
+        <li><strong>Target</strong>: if taken, what address does it go to? Target prediction also applies to unconditional branches, such as jumps, calls and returns.</li>
+    </ol>
+    <p>Direction predictors come in increasing levels of complexity: branch history tables, two-level tables, and hybrid predictors. The next sections take them in that order, and the target predictors after that.</p>
+
+    <h2 id="direction">Predicting branch direction</h2>
+    <h3>Why branches are predictable</h3>
+    <p>The basic idea is to hope that a branch's future behavior correlates with its past behavior. This holds for loops and for error-checking conditionals, which almost always go the same way. The lecture's example shows three kinds of branch in one loop:</p>
+<pre><code>for (i = 0; i &lt; 1000000; i++) {   // highly biased
+    if (i % 3 == 0) {             // a regular repeating pattern
+        // whatever
+    }
+    if (random() % 2 == 0) {      // essentially unpredictable
+        ...
+    }
+}</code></pre>
+    <p>The loop back-edge is highly biased, so even a trivial predictor gets it right. The <code>i % 3</code> test repeats with period three, so a predictor that looks at recent history can learn it, though a single counter per branch cannot capture it fully. The <code>random()</code> test has no pattern at all, and no predictor can beat a coin flip on it.</p>
+
+    <h3>One-bit predictor</h3>
+    <p>The simplest scheme keeps one bit per branch that records whether the branch was taken the last time, and predicts that it will do the same again. Its weakness shows up on loops.</p>
+    <div class="box example"><span class="box-title">Worked example: 1-bit predictor on a loop</span>
+      <p>A loop runs three iterations, exits, and is entered again, so its branch produces <code>T T T N</code> repeatedly. The predictor starts at N. Each prediction equals the previous outcome:</p>
+      <div class="table-wrap"><table>
+        <tr><th>Branch outcome</th><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td></tr>
+        <tr><th>1-bit prediction</th><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td></tr>
+        <tr><th>Mispredict?</th><td>Y</td><td></td><td></td><td>Y</td><td>Y</td><td></td><td></td><td>Y</td><td>Y</td><td></td><td></td><td>Y</td></tr>
+      </table></div>
+      <p>That is 6 mispredictions in 12 branches, a prediction rate of about 50%. Each loop exit costs <em>two</em> mispredictions: one at the exit itself (predicted T, was N), and one at the first iteration of the next loop instance, because the exit flipped the bit to N.</p>
+    </div>
+
+    <h3>Two-bit saturating counter</h3>
+    <p>The second-simplest scheme keeps two bits per branch as a <strong>saturating counter</strong>. The four states are 11 and 10, which predict taken, and 01 and 00, which predict not taken. The outer states 11 and 00 are "strong", the inner states "weak". A single surprise moves a strong state only to the weak state on the same side, so the prediction does not change. The prediction must miss twice in a row before it flips. Counters wider than two bits are possible, but beyond two bits there is little benefit.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 330" width="720" role="img" aria-label="Two-bit branch predictor state machine with four states">
+        <defs>
+          <marker id="c3-arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <ellipse cx="180" cy="90" rx="95" ry="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <ellipse cx="540" cy="90" rx="95" ry="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <ellipse cx="180" cy="240" rx="95" ry="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <ellipse cx="540" cy="240" rx="95" ry="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <text x="180" y="86">11: predict taken</text><text x="180" y="104" font-size="12" fill="#555">strongly taken</text>
+          <text x="540" y="86">10: predict taken</text><text x="540" y="104" font-size="12" fill="#555">weakly taken</text>
+          <text x="180" y="236">01: predict not taken</text><text x="180" y="254" font-size="12" fill="#555">weakly not taken</text>
+          <text x="540" y="236">00: predict not taken</text><text x="540" y="254" font-size="12" fill="#555">strongly not taken</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5" fill="none" marker-end="url(#c3-arrow2)">
+          <line x1="272" y1="80" x2="446" y2="80"/>
+          <line x1="446" y1="101" x2="274" y2="101" stroke-dasharray="5 3"/>
+          <line x1="272" y1="229" x2="446" y2="229"/>
+          <line x1="446" y1="251" x2="274" y2="251" stroke-dasharray="5 3"/>
+          <line x1="540" y1="124" x2="540" y2="204"/>
+          <line x1="180" y1="206" x2="180" y2="126" stroke-dasharray="5 3"/>
+          <path d="M 162 57 C 135 10, 225 10, 198 57" stroke-dasharray="5 3"/>
+          <path d="M 522 273 C 495 320, 585 320, 558 273"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <text x="360" y="73">N</text>
+          <text x="360" y="118">T</text>
+          <text x="360" y="222">N</text>
+          <text x="360" y="268">T</text>
+          <text x="554" y="169" text-anchor="start">N</text>
+          <text x="166" y="169" text-anchor="end">T</text>
+          <text x="180" y="18">T</text>
+          <text x="540" y="324">N</text>
+        </g>
+        <text x="700" y="160" font-size="12" fill="#555" text-anchor="end">solid: not taken (N)</text>
+        <text x="700" y="178" font-size="12" fill="#555" text-anchor="end">dashed: taken (T)</text>
+      </svg>
+      <figcaption>Figure 2. The two-bit predictor state machine as drawn in the lecture (the Hennessy and Patterson version). Blue states predict taken and amber states predict not taken. A strong state needs two consecutive surprises before its prediction changes.</figcaption>
+    </figure>
+
+    <p>The lecture's state machine has one detail worth noticing. From a weak state, an outcome that contradicts the weak prediction jumps straight to the strong state on the other side (10 on N goes to 00, and 01 on T goes to 11). A pure up/down counter would move only one step (10 to 01, and 01 to 10). Both versions share the property that matters: one anomalous outcome does not change the prediction.</p>
+
+    <div class="box example"><span class="box-title">Worked example: 2-bit vs 1-bit on the same loop</span>
+      <p>Same outcome sequence. The 2-bit counter starts in 01 (weakly not taken), and the table follows Figure 2. The row "2-bit state" gives the state used to make each prediction.</p>
+      <div class="table-wrap"><table>
+        <tr><th>Branch outcome</th><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td></tr>
+        <tr><th>1-bit prediction</th><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td><td>N</td><td>T</td><td>T</td><td>T</td></tr>
+        <tr><th>1-bit mispredict?</th><td>Y</td><td></td><td></td><td>Y</td><td>Y</td><td></td><td></td><td>Y</td><td>Y</td><td></td><td></td><td>Y</td></tr>
+        <tr><th>2-bit state</th><td>01</td><td>11</td><td>11</td><td>11</td><td>10</td><td>11</td><td>11</td><td>11</td><td>10</td><td>11</td><td>11</td><td>11</td></tr>
+        <tr><th>2-bit prediction</th><td>N</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td><td>T</td></tr>
+        <tr><th>2-bit mispredict?</th><td>Y</td><td></td><td></td><td>Y</td><td></td><td></td><td></td><td>Y</td><td></td><td></td><td></td><td>Y</td></tr>
+      </table></div>
+      <ol>
+        <li>Branch 1: state 01 predicts N but the outcome is T, a misprediction. The state moves 01 to 11.</li>
+        <li>Branches 2 and 3: state 11 predicts T correctly and stays at 11.</li>
+        <li>Branch 4 (the loop exit): 11 predicts T, the outcome is N, a misprediction. The state drops to 10, weakly taken.</li>
+        <li>Branch 5: state 10 still predicts T, which is correct, and the state returns to 11. This is the difference from the 1-bit scheme: the exit did not flip the prediction.</li>
+        <li>The pattern repeats, with one misprediction at each N.</li>
+      </ol>
+      <p>The 2-bit predictor mispredicts 4 of 12 branches, so it is right 8/12 ≈ 67% of the time over the whole trace. After the first (cold-start) miss it settles into one misprediction every four branches, which is 75% in steady state. The 1-bit predictor stays at 50%.</p>
+    </div>
+    <div class="box tip"><span class="box-title">Note on the slide</span><p>The lecture slide labels the 2-bit rate "~75%", which is the steady-state figure after warm-up; including the cold miss it is 67%. The slide also writes a lowercase "t" in the N columns, which marks the counter being knocked down to weakly taken, not a different prediction.</p></div>
+
+    <h2 id="history">Branch history tables, correlation and gshare</h2>
+    <h3>The branch history table</h3>
+    <p>A <strong>branch prediction buffer</strong>, also called a <strong>branch history table (BHT)</strong>, is a small memory of 2-bit counters indexed by the low bits of the branch instruction's address. With 12 index bits it has $2^{12} = 4096$ entries. It is usually a separate memory read during the instruction-fetch stage. The low bits are used because nearby branches differ mostly in their low address bits, so the low bits spread branches across the table, while the high bits are nearly the same for all code in a region. The BHT has no tags. Two branches whose low 12 bits match share a counter (this is called aliasing), and the table returns a prediction for every instruction whether or not it is a branch.</p>
+
+    <h3>Correlating predictors</h3>
+    <p>A 2-bit counter looks only at a branch's <em>own</em> history. Often the outcome of a branch depends on other branches that ran just before it:</p>
+<pre><code>if (aa == 2) aa = 0;   // branch #1
+if (bb == 2) bb = 0;   // branch #2
+if (aa != bb) { ... }  // branch #3</code></pre>
+    <p>If both #1 and #2 found their variable equal to 2, both <code>aa</code> and <code>bb</code> are now 0, and the condition of #3 is false. Branch #3 is therefore predictable from the outcomes of #1 and #2, but not from its own past alone. A <strong>correlating predictor</strong> makes the prediction a function of the branch's own history and the recent outcomes of other branches.</p>
+
+    <h3>Two-level global prediction</h3>
+    <p>A <strong>two-level global predictor</strong> has two levels. The first is a <strong>global history register (GHR)</strong>, an $N$-bit shift register holding the directions of the last $N$ branches executed. The newest bit is the previous branch's direction. The second level is a <strong>pattern history table (PHT)</strong> of 2-bit saturating counters, indexed by the GHR. Each counter records which way branches went the last time that exact history pattern was seen, from 00...00 up to 11...11.</p>
+    <p>Indexing the PHT by history alone makes different branches that happen to see the same history share a counter. The <strong>gshare</strong> variation fixes this: instead of using the history register directly, it XORs the history bits with bits of the branch PC and uses the result as the index. This separates the behavior of different branches while still capturing correlation. Figure 3 compares the two indexing schemes.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 280" width="760" role="img" aria-label="BHT indexed by PC bits compared with gshare indexed by global history XOR PC">
+        <defs>
+          <marker id="c3-arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <text x="160" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#333">(a) BHT: index = low PC bits</text>
+        <rect x="30" y="36" width="250" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <line x1="180" y1="36" x2="180" y2="68" stroke="#555" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <text x="105" y="57" text-anchor="middle" font-size="13" fill="#333">PC (high bits)</text>
+        <text x="230" y="57" text-anchor="middle" font-size="13" fill="#333">low 12 bits</text>
+        <line x1="230" y1="68" x2="230" y2="96" stroke="#555" stroke-width="1.5"/>
+        <line x1="230" y1="96" x2="128" y2="96" stroke="#555" stroke-width="1.5"/>
+        <line x1="128" y1="96" x2="128" y2="114" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <rect x="80" y="116" width="96" height="120" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <g stroke="#2a5db0" stroke-width="1">
+          <line x1="80" y1="131" x2="176" y2="131"/><line x1="80" y1="146" x2="176" y2="146"/><line x1="80" y1="161" x2="176" y2="161"/>
+          <line x1="80" y1="191" x2="176" y2="191"/><line x1="80" y1="206" x2="176" y2="206"/><line x1="80" y1="221" x2="176" y2="221"/>
+        </g>
+        <rect x="80" y="161" width="96" height="15" fill="#c08a2c" opacity="0.5"/>
+        <text x="128" y="186" text-anchor="middle" font-size="12" fill="#333">...</text>
+        <line x1="176" y1="168" x2="250" y2="168" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <text x="256" y="172" font-size="13" fill="#333">taken?</text>
+        <text x="128" y="256" text-anchor="middle" font-size="12" fill="#555">4K entries of 2-bit counters</text>
+
+        <line x1="350" y1="30" x2="350" y2="260" stroke="#ccc" stroke-width="1"/>
+
+        <text x="560" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#333">(b) gshare: index = GHR XOR PC bits</text>
+        <rect x="390" y="40" width="190" height="32" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="485" y="61" text-anchor="middle" font-size="13" fill="#333">GHR: last 12 outcomes</text>
+        <rect x="390" y="96" width="190" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="485" y="117" text-anchor="middle" font-size="13" fill="#333">PC: 12 low bits</text>
+        <circle cx="640" cy="84" r="17" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="640" y="89" text-anchor="middle" font-size="12" fill="#333">XOR</text>
+        <line x1="580" y1="56" x2="624" y2="76" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <line x1="580" y1="112" x2="624" y2="93" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <line x1="640" y1="101" x2="640" y2="132" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <rect x="592" y="134" width="96" height="104" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <g stroke="#2a5db0" stroke-width="1">
+          <line x1="592" y1="149" x2="688" y2="149"/><line x1="592" y1="164" x2="688" y2="164"/><line x1="592" y1="179" x2="688" y2="179"/>
+          <line x1="592" y1="208" x2="688" y2="208"/><line x1="592" y1="223" x2="688" y2="223"/>
+        </g>
+        <rect x="592" y="164" width="96" height="15" fill="#c08a2c" opacity="0.5"/>
+        <text x="640" y="201" text-anchor="middle" font-size="12" fill="#333">...</text>
+        <line x1="688" y1="171" x2="716" y2="171" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow3)"/>
+        <text x="718" y="160" font-size="13" fill="#333">taken?</text>
+        <text x="640" y="258" text-anchor="middle" font-size="12" fill="#555">pattern history table (2-bit counters)</text>
+        <text x="485" y="160" text-anchor="middle" font-size="12" fill="#555">GHR shifts in each</text>
+        <text x="485" y="176" text-anchor="middle" font-size="12" fill="#555">resolved branch outcome</text>
+      </svg>
+      <figcaption>Figure 3. Two ways to index a table of 2-bit counters. (a) A BHT uses the low PC bits, so each branch learns only from its own past. (b) Gshare XORs the global history with PC bits, so a branch's prediction depends on the path that led to it, while different branches with the same history still map to different counters. A plain two-level global predictor would feed the GHR straight into the table.</figcaption>
+    </figure>
+
+    <p>The three single-level and two-level designs share the same overall fetch structure (Figure 5) and differ only in what indexes the direction predictor:</p>
+    <div class="table-wrap"><table>
+      <tr><th>Predictor</th><th>Index into the 2-bit counter table</th><th>What it captures</th></tr>
+      <tr><td>1-level (BHT)</td><td>Program counter only</td><td>Each branch's own bias</td></tr>
+      <tr><td>2-level global history</td><td>Global branch history (the PC still indexes the BTB)</td><td>Correlation with recent branches</td></tr>
+      <tr><td>2-level gshare</td><td>Global history XOR PC</td><td>Correlation, with less sharing between branches</td></tr>
+    </table></div>
+
+    <h3>Hybrid (tournament) predictors</h3>
+    <p>Different schemes work better for different branches: some are best predicted from their own history, others from global correlation. A <strong>tournament predictor</strong> runs a local predictor (for example a 2-bit BHT) and a global predictor (for example gshare) side by side. A third table, the <strong>chooser</strong>, learns per branch which of the two has been more accurate and selects its output.</p>
+
+    <figure>
+      <svg viewBox="0 0 620 250" width="620" role="img" aria-label="Tournament predictor: chooser selects between local and global predictor">
+        <defs>
+          <marker id="c3-arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <rect x="200" y="30" width="130" height="50" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="265" y="52" text-anchor="middle" font-size="13" fill="#333">Local</text>
+        <text x="265" y="69" text-anchor="middle" font-size="13" fill="#333">predictor</text>
+        <rect x="380" y="30" width="130" height="50" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="445" y="52" text-anchor="middle" font-size="13" fill="#333">Global</text>
+        <text x="445" y="69" text-anchor="middle" font-size="13" fill="#333">predictor</text>
+        <text x="190" y="52" text-anchor="end" font-size="12" fill="#555">could be a</text>
+        <text x="190" y="68" text-anchor="end" font-size="12" fill="#555">2-bit BHT</text>
+        <text x="520" y="52" font-size="12" fill="#555">could be</text>
+        <text x="520" y="68" font-size="12" fill="#555">gshare</text>
+        <polygon points="250,150 460,150 430,180 280,180" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="355" y="170" text-anchor="middle" font-size="12" fill="#333">mux</text>
+        <line x1="265" y1="80" x2="300" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow4)"/>
+        <line x1="445" y1="80" x2="410" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow4)"/>
+        <rect x="40" y="140" width="130" height="50" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="105" y="162" text-anchor="middle" font-size="13" fill="#333">Chooser</text>
+        <text x="105" y="179" text-anchor="middle" font-size="13" fill="#333">predictor</text>
+        <line x1="170" y1="165" x2="262" y2="165" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow4)"/>
+        <text x="215" y="157" text-anchor="middle" font-size="12" fill="#555">select</text>
+        <line x1="355" y1="180" x2="355" y2="212" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow4)"/>
+        <text x="355" y="232" text-anchor="middle" font-size="13" fill="#333">taken or not taken?</text>
+      </svg>
+      <figcaption>Figure 4. A tournament predictor. Local and global predictors both make a guess, and a chooser trained on which one has been right for this branch drives the mux.</figcaption>
+    </figure>
+
+    <h2 id="targets">Predicting the target: BTB and RAS</h2>
+    <p>So far only the direction has been predicted. To fetch from the target without a bubble, the processor must also know the target <em>address</em>, and it must know it by the end of the fetch stage. A simple pipeline only learns the target in ID or X, which is too late. Two structures supply targets:</p>
+    <ul>
+        <li>The <strong>branch target buffer (BTB)</strong>, for conditional and unconditional branches.</li>
+        <li>The <strong>return address stack (RAS)</strong>, for procedure returns. A return's target changes with each call site, so a stack of return addresses predicts it far better than a table keyed on the return's PC.</li>
+    </ul>
+    <p>The BTB is a cache of target addresses. During IF, the address of <em>every</em> instruction is looked up in it. Each entry holds a tag (compared with the fetch PC) and the predicted PC for one of the $N$ most recently executed branches, and it may also hold prediction bits. Non-branches are never inserted. If the lookup misses, either the instruction is not a branch or there is no entry for it yet, and the pipeline falls back to the default (fetch PC + instruction size). A BTB entry needs many more bits than a BHT entry, because it stores a full target address and a tag rather than a 2-bit counter.</p>
+    <p>Figure 5 shows how the direction predictor and the BTB work together in fetch. The PC indexes both in parallel. The next fetch address is the BTB's target only when the BTB hits <em>and</em> the direction predictor says taken. Otherwise it is PC + instruction size.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 270" width="720" role="img" aria-label="Fetch stage with direction predictor and branch target buffer selecting the next fetch address">
+        <defs>
+          <marker id="c3-arrow5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <rect x="20" y="120" width="110" height="40" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="75" y="145" text-anchor="middle" font-size="13" fill="#333">PC</text>
+        <text x="75" y="180" text-anchor="middle" font-size="12" fill="#555">current fetch address</text>
+        <rect x="210" y="20" width="110" height="80" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="265" y="54" text-anchor="middle" font-size="13" fill="#333">Direction</text>
+        <text x="265" y="71" text-anchor="middle" font-size="13" fill="#333">predictor</text>
+        <rect x="210" y="140" width="210" height="100" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <line x1="290" y1="140" x2="290" y2="205" stroke="#5c8a3a" stroke-width="1"/>
+        <text x="250" y="166" text-anchor="middle" font-size="12" fill="#333">tag</text>
+        <text x="355" y="166" text-anchor="middle" font-size="12" fill="#333">predicted target</text>
+        <text x="315" y="225" text-anchor="middle" font-size="13" fill="#333">BTB (cache of targets)</text>
+        <line x1="130" y1="140" x2="170" y2="140" stroke="#555" stroke-width="1.5"/>
+        <line x1="170" y1="60" x2="170" y2="190" stroke="#555" stroke-width="1.5"/>
+        <line x1="170" y1="60" x2="208" y2="60" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <line x1="170" y1="190" x2="208" y2="190" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <path d="M 470 50 L 490 50 A 20 20 0 0 1 490 90 L 470 90 Z" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="484" y="75" text-anchor="middle" font-size="11" fill="#333">AND</text>
+        <line x1="320" y1="60" x2="468" y2="60" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="380" y="53" text-anchor="middle" font-size="12" fill="#555">taken?</text>
+        <polyline points="400,140 400,80 468,80" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="406" y="118" font-size="12" fill="#555">hit?</text>
+        <polygon points="600,100 630,118 630,212 600,230" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="615" y="170" text-anchor="middle" font-size="12" fill="#333">mux</text>
+        <polyline points="510,70 615,70 615,106" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="560" y="63" text-anchor="middle" font-size="12" fill="#555">select</text>
+        <line x1="530" y1="135" x2="598" y2="135" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="526" y="139" text-anchor="end" font-size="12" fill="#555">PC + inst size</text>
+        <line x1="420" y1="205" x2="598" y2="205" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="510" y="198" text-anchor="middle" font-size="12" fill="#555">target address</text>
+        <line x1="630" y1="165" x2="652" y2="165" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow5)"/>
+        <text x="656" y="161" font-size="12" fill="#333">next fetch</text>
+        <text x="656" y="177" font-size="12" fill="#333">address</text>
+      </svg>
+      <figcaption>Figure 5. Branch prediction in the fetch stage. The PC indexes the direction predictor and the BTB in parallel. The predicted target is chosen only when the BTB hits and the direction predictor says taken.</figcaption>
+    </figure>
+
+    <h3>Machine learning for branch prediction</h3>
+    <p>Research predictors use learned models. Jim&eacute;nez and Lin's <strong>perceptron predictor</strong> keeps a table of perceptrons selected by branch address. The selected perceptron combines the global history bits $x_i$ (encoded as $\pm 1$) with learned weights $w_i$:</p>
+    $$y = w_0 + \sum_{i=1}^{n} x_i w_i$$
+    <p>It predicts taken if $y > 0$ and trains the weights when the branch resolves. Because the cost grows linearly with history length rather than exponentially as in a PHT, it can use much longer histories. <strong>BranchNet</strong> (Zangeneh, Pruett, Lym and Patt, MICRO 2020) goes further and trains a small convolutional neural network on branch history (PC and direction pairs) to predict specific hard-to-predict branches. Its convolution and sum-pooling layers feed one fully connected neuron that predicts taken when its output is at least zero.</p>
+
+    <h2 id="spectre">Speculation as a side channel: Spectre</h2>
+    <p>Squashing a mispredicted path restores <em>architectural</em> state: registers and memory end up as if the wrong-path instructions never ran. It does not restore <em>microarchitectural</em> state such as the contents of the caches. The Spectre and Meltdown attacks, discovered in 2018 and described in the lecture as affecting all processors made before 2019, turn this gap into a way to read secrets.</p>
+    <p>The lecture builds up to this with a caching analogy. When the CPU asks memory for address 100, the cache receives a whole block (addresses 100, 101, 102) and hands 100 to the CPU. Like a library cart that brings the whole seven-book Harry Potter series when you ask for the first book, the cache keeps nearby data close by. Later accesses to that block are fast, and the speed difference can be measured with a timer. If the pattern of memory accesses performed during speculative execution depends on private data, the resulting cache state forms a <strong>side channel</strong> through which an attacker can extract that data using a <strong>timing attack</strong>.</p>
+    <p>The core of a simple Spectre attack (shortened from the lecture's example) looks like this:</p>
+<pre><code>char public_array[256 * 4096];  // readable by the attacker; one page per byte value
+
+void victim_function(size_t index) {
+    if (index &lt; 16) {                          // the bounds check being attacked
+        char secret_byte = secret_key[0];      // speculative read of a secret ('M' = 77)
+        tmp = public_array[secret_byte * 4096]; // brings one line into the cache
+    }
+}
+
+// 1. Train:  call victim_function(i % 16) 100 times.
+// 2. Attack: call victim_function(999); the gadget runs speculatively.
+// 3. Probe:  time a read of public_array[i * 4096] for i = 0..255.</code></pre>
+    <ol>
+        <li><strong>Train.</strong> One hundred calls with in-bounds indices teach the branch predictor that <code>index &lt; 16</code> is almost always true.</li>
+        <li><strong>Mis-speculate.</strong> The call with index 999 is predicted taken. Before the bounds check resolves, the CPU speculatively reads the secret byte (77) and loads <code>public_array[77 * 4096]</code> into the cache. The branch then resolves, the wrong path is squashed, and no register holds the secret. The cache line stays.</li>
+        <li><strong>Probe.</strong> The attacker times one read from each of the 256 pages. Only page 77 hits in the cache and returns quickly, so the secret byte is 77, the letter 'M'. The 4096-byte spacing puts each possible byte value in its own page and cache line, so neighboring values do not interfere.</li>
+    </ol>
+    <div class="box tip"><span class="box-title">Note on the slide</span><p>The lecture's gadget reads <code>secret_key[0]</code> regardless of the index, to keep the example short. In the real Spectre variant 1 attack, the out-of-bounds <code>index</code> is what reaches the secret: the gadget reads something like <code>victim_data_array[index]</code>, and index 999 points past the array into the secret's memory.</p></div>
+    <p>The lecture contrasts the two named attacks. <strong>Meltdown</strong> breaks the isolation between user applications and the operating system, letting a program read kernel and other programs' memory. Software patches exist for it. <strong>Spectre</strong> breaks the isolation between different applications, tricking error-free programs into leaking their own secrets. It is harder to exploit than Meltdown but also harder to mitigate, and only specific known exploits can be blocked with software patches.</p>
+    <div class="box lab"><span class="box-title">In the labs</span><p>The <code>relu</code> kernel in <a href="labs.html#lab1">Lab 1</a> branches on the sign of random input values, which is the <code>random() % 2</code> case from earlier in this chapter. No predictor can learn it, and top-down profiling attributes roughly 58% of pipeline slots to Bad Speculation.</p></div>
+
+    <h2 id="dynamic-scheduling">Dynamic scheduling and false dependences</h2>
+    <p>Until now, when the decode stage found a hazard that forwarding could not resolve, the pipeline simply stalled, and the hope was that the compiler had scheduled the code well enough to keep stalls rare. <strong>Dynamic scheduling</strong> lets the hardware rearrange instructions at run time to fill those stalls. Consider</p>
+<pre><code>DIVD  F0,  F2, F4
+ADDD  F10, F0, F8
+SUBD  F12, F8, F14</code></pre>
+    <p>ADDD needs F0 from the long-latency divide, so it must wait. SUBD does not depend on either instruction, but an in-order pipeline holds it behind the stalled ADDD. A dynamically scheduled machine lets SUBD execute while ADDD waits.</p>
+
+    <h3>New hazards from out-of-order execution</h3>
+    <p>Letting instructions run and complete out of order creates hazards that a simple in-order pipeline never sees. There are three kinds of data dependence between an earlier instruction $i$ and a later instruction $j$:</p>
+    <ul>
+        <li><strong>RAW (read after write)</strong>, a true dependence: $j$ reads a register that $i$ writes, so $j$ must wait for $i$'s result.</li>
+        <li><strong>WAR (write after read)</strong>, an antidependence: $j$ writes a register that $i$ reads, so $j$ must not write before $i$ has read the old value.</li>
+        <li><strong>WAW (write after write)</strong>, an output dependence: both write the same register, so the writes must happen in program order or the final value is wrong.</li>
+    </ul>
+    <p>WAR and WAW are called <strong>false</strong> or <strong>name dependences</strong>. No value flows between the two instructions; they conflict only because they happen to use the same register name.</p>
+    <div class="box example"><span class="box-title">Worked example: the lecture quiz</span>
+      <div class="table-wrap"><table>
+        <tr><th>Left code</th><th>Right code</th></tr>
+        <tr><td><code>DIVD F0, F2, F4</code></td><td><code>DIVD F0, F2, F4</code></td></tr>
+        <tr><td><code>ADDD F10, F0, F8</code></td><td><code>ADDD F10, F0, F8</code></td></tr>
+        <tr><td><code>SUBD F8, F8, F14</code></td><td><code>SUBD F10, F8, F14</code></td></tr>
+      </table></div>
+      <p><strong>Left: WAR on F8.</strong> SUBD writes F8, which the earlier ADDD reads. If SUBD runs ahead while ADDD waits for F0, it could overwrite F8 before ADDD reads it.</p>
+      <p><strong>Right: WAW on F10.</strong> ADDD and SUBD both write F10. SUBD can finish first; if ADDD then writes F10 later, the register ends up with the older instruction's value.</p>
+      <p>Both versions also have the true RAW dependence from DIVD to ADDD through F0.</p>
+    </div>
+
+    <h3>Splitting decode in two</h3>
+    <p>In the in-order pipeline, instruction decode and operand fetch happen in one cycle. To let instructions wait without blocking the pipe, dynamic scheduling splits ID into two steps. <strong>Issue</strong> decodes the instruction and checks for structural hazards. <strong>Read operands</strong> waits until there are no data hazards and then reads the operands. Holding several instructions between these two steps needs buffered storage, called an instruction buffer, window, or queue. Issue stays in program order, while reading operands and executing can happen out of order.</p>
+
+    <h2 id="scoreboard">Scoreboarding</h2>
+    <p>A <strong>scoreboard</strong> is a centralized table that tracks every in-flight instruction, every functional unit, and every pending register write, and uses that information to decide when each instruction may move forward. The new pipeline is IF, IS (issue), the instruction buffer, Rd (read operands), EX, M and WB. Figure 6 shows the stages and the hardware.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 380" width="740" role="img" aria-label="Scoreboard pipeline stages and organization with functional units and status tables">
+        <defs>
+          <marker id="c3-arrow6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="20" y="20" width="60" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="50" y="42">IF</text>
+          <rect x="110" y="20" width="60" height="34" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="140" y="42">IS</text>
+          <rect x="200" y="20" width="120" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+          <g stroke="#c08a2c" stroke-width="1"><line x1="215" y1="20" x2="215" y2="54"/><line x1="230" y1="20" x2="230" y2="54"/><line x1="245" y1="20" x2="245" y2="54"/><line x1="260" y1="20" x2="260" y2="54"/><line x1="275" y1="20" x2="275" y2="54"/><line x1="290" y1="20" x2="290" y2="54"/><line x1="305" y1="20" x2="305" y2="54"/></g>
+          <rect x="350" y="20" width="60" height="34" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="380" y="42">Rd</text>
+          <rect x="440" y="20" width="60" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="470" y="42">EX</text>
+          <rect x="530" y="20" width="60" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="560" y="42">M</text>
+          <rect x="620" y="20" width="60" height="34" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="650" y="42">WB</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow6)">
+          <line x1="80" y1="37" x2="108" y2="37"/><line x1="170" y1="37" x2="198" y2="37"/><line x1="320" y1="37" x2="348" y2="37"/>
+          <line x1="410" y1="37" x2="438" y2="37"/><line x1="500" y1="37" x2="528" y2="37"/><line x1="590" y1="37" x2="618" y2="37"/>
+        </g>
+        <g font-size="12" fill="#555" text-anchor="middle">
+          <text x="140" y="72">structural + WAW</text><text x="140" y="87">(in order)</text>
+          <text x="260" y="72">instruction buffer</text>
+          <text x="380" y="72">RAW: wait for</text><text x="380" y="87">operands</text>
+          <text x="650" y="72">WAR: delay</text><text x="650" y="87">the write</text>
+        </g>
+        <rect x="60" y="115" width="630" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="375" y="140" text-anchor="middle" font-size="13" fill="#333">FP register file (F0 ... F30)</text>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="60" y="200" width="110" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="115" y="218">Integer</text><text x="115" y="233" font-size="11" fill="#555">(loads), 1 cycle</text>
+          <rect x="190" y="200" width="110" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="245" y="218">Mult1</text><text x="245" y="233" font-size="11" fill="#555">10 cycles</text>
+          <rect x="320" y="200" width="110" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="375" y="218">Mult2</text><text x="375" y="233" font-size="11" fill="#555">10 cycles</text>
+          <rect x="450" y="200" width="110" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="505" y="218">Add</text><text x="505" y="233" font-size="11" fill="#555">add/sub, 2 cycles</text>
+          <rect x="580" y="200" width="110" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="635" y="218">Divide</text><text x="635" y="233" font-size="11" fill="#555">40 cycles</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="115" y1="155" x2="115" y2="198" marker-end="url(#c3-arrow6)" marker-start="url(#c3-arrow6)"/>
+          <line x1="245" y1="155" x2="245" y2="198" marker-end="url(#c3-arrow6)" marker-start="url(#c3-arrow6)"/>
+          <line x1="375" y1="155" x2="375" y2="198" marker-end="url(#c3-arrow6)" marker-start="url(#c3-arrow6)"/>
+          <line x1="505" y1="155" x2="505" y2="198" marker-end="url(#c3-arrow6)" marker-start="url(#c3-arrow6)"/>
+          <line x1="635" y1="155" x2="635" y2="198" marker-end="url(#c3-arrow6)" marker-start="url(#c3-arrow6)"/>
+        </g>
+        <text x="90" y="182" font-size="11" fill="#555" text-anchor="end">operands /</text>
+        <text x="90" y="194" font-size="11" fill="#555" text-anchor="end">results</text>
+        <rect x="60" y="290" width="630" height="70" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="375" y="310" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Scoreboard (centralized control)</text>
+        <text x="160" y="335" text-anchor="middle" font-size="12" fill="#333">Instruction status</text>
+        <text x="160" y="350" text-anchor="middle" font-size="11" fill="#555">IS / Rd / EX done / WB</text>
+        <text x="375" y="335" text-anchor="middle" font-size="12" fill="#333">Functional unit status</text>
+        <text x="375" y="350" text-anchor="middle" font-size="11" fill="#555">Busy Op Fi Fj Fk Qj Qk Rj Rk</text>
+        <text x="590" y="335" text-anchor="middle" font-size="12" fill="#333">Register result status</text>
+        <text x="590" y="350" text-anchor="middle" font-size="11" fill="#555">which FU will write each register</text>
+        <g stroke="#7d5a9e" stroke-width="1.2" stroke-dasharray="4 3">
+          <line x1="115" y1="240" x2="115" y2="290"/><line x1="245" y1="240" x2="245" y2="290"/><line x1="375" y1="240" x2="375" y2="290"/>
+          <line x1="505" y1="240" x2="505" y2="290"/><line x1="635" y1="240" x2="635" y2="290"/>
+        </g>
+        <text x="736" y="262" font-size="11" fill="#7d5a9e" text-anchor="end">control /</text><text x="736" y="276" font-size="11" fill="#7d5a9e" text-anchor="end">status</text>
+      </svg>
+      <figcaption>Figure 6. Scoreboarding. Top: the split pipeline and where each hazard is checked. Bottom: the functional units of the lecture example (with their latencies) exchange operands and results with the register file, while the centralized scoreboard tracks every instruction, unit and pending register write and tells each unit when it may proceed.</figcaption>
+    </figure>
+
+    <h3>The four scoreboard steps</h3>
+    <p><strong>Issue (dispatch).</strong> An instruction issues if its functional unit is free <em>and</em> no other active instruction has the same destination register. The first condition is the structural check, the second is the WAW check. If either fails, the instruction waits in the buffer, and because issue is in order, every younger instruction waits behind it. The buffer's size is itself a structural limit: when it fills, fetch must stall.</p>
+    <p><strong>Read operands.</strong> The scoreboard checks whether each source operand is available, meaning no earlier-issued active instruction and no currently active functional unit is going to write that register. When both are available the unit reads them and starts. This step dynamically avoids RAW hazards.</p>
+    <p><strong>Execution.</strong> The unit computes the result and notifies the scoreboard when it finishes.</p>
+    <p><strong>Write result.</strong> Before writing, the scoreboard checks for WAR hazards. If the completing instruction's destination register is a source of an older instruction that has not yet read its operands, the write is delayed. This is new: in the in-order pipeline, stalls happened only near the front of the pipe, while a scoreboard can also stall an instruction at the very end.</p>
+    <div class="table-wrap"><table>
+      <caption>Where a scoreboard handles each hazard.</caption>
+      <tr><th>Hazard</th><th>Checked at</th><th>Action</th></tr>
+      <tr><td>Structural</td><td>Issue</td><td>Stall issue until the functional unit is free</td></tr>
+      <tr><td>WAW</td><td>Issue</td><td>Stall issue while an active instruction has the same destination</td></tr>
+      <tr><td>RAW</td><td>Read operands</td><td>Wait until the producing unit has written the register</td></tr>
+      <tr><td>WAR</td><td>Write result</td><td>Delay the write until older readers have read the register</td></tr>
+    </table></div>
+
+    <h3>Scoreboard state</h3>
+    <p>The scoreboard keeps three groups of state. <strong>Instruction status</strong> records which of the four steps each instruction has reached. <strong>Functional unit status</strong> has one row per unit, with these fields:</p>
+    <ul>
+        <li><strong>Busy</strong>: whether the unit is in use; <strong>Op</strong>: the operation it is performing;</li>
+        <li><strong>Fi</strong>: the destination register; <strong>Fj, Fk</strong>: the source registers;</li>
+        <li><strong>Qj, Qk</strong>: the functional units that will produce Fj and Fk (blank once the value is available);</li>
+        <li><strong>Rj, Rk</strong>: flags meaning "Fj (or Fk) is ready but not yet read". They become Yes when the source is available and go back to No once the instruction has read its operands.</li>
+    </ul>
+    <p><strong>Register result status</strong> records, for each register, which functional unit will write it, and is blank if no pending instruction writes it.</p>
+
+    <h3>Worked example: a scoreboard cycle by cycle</h3>
+    <p>The lecture traces the following code, the classic Hennessy and Patterson example, on a machine with one integer unit (which handles loads), two multipliers, one adder (which also subtracts) and one divider. From the table, the execution latencies are 1 cycle for a load, 2 for add/subtract, 10 for multiply and 40 for divide. Each instruction then needs its own write-result cycle. There is no forwarding: a consumer can read a value only in the cycle after the producer writes it.</p>
+<pre><code>LD    F6,  34(R2)
+LD    F2,  45(R3)
+MULTD F0,  F2, F4
+SUBD  F8,  F6, F2
+DIVD  F10, F0, F6
+ADDD  F6,  F8, F2</code></pre>
+    <p>Before stepping through, list what will cause trouble. There are RAW dependences on F2 (LD2 to MULTD, SUBD and ADDD), F6 (LD1 to SUBD and DIVD), F0 (MULTD to DIVD) and F8 (SUBD to ADDD). There is a WAR hazard on F6, because DIVD reads it and the later ADDD writes it. There are structural hazards because both loads need the single integer unit and both SUBD and ADDD need the single adder.</p>
+
+    <div class="box example"><span class="box-title">Worked example: scoreboard timeline (latencies 1 / 2 / 10 / 40)</span>
+      <div class="table-wrap"><table>
+        <caption>Final instruction status: the clock cycle in which each instruction completed each step.</caption>
+        <tr><th>Instruction</th><th class="num">Issue</th><th class="num">Read operands</th><th class="num">Exec complete</th><th class="num">Write result</th></tr>
+        <tr><td><code>LD F6, 34(R2)</code></td><td class="num">1</td><td class="num">2</td><td class="num">3</td><td class="num">4</td></tr>
+        <tr><td><code>LD F2, 45(R3)</code></td><td class="num">5</td><td class="num">6</td><td class="num">7</td><td class="num">8</td></tr>
+        <tr><td><code>MULTD F0, F2, F4</code></td><td class="num">6</td><td class="num">9</td><td class="num">19</td><td class="num">20</td></tr>
+        <tr><td><code>SUBD F8, F6, F2</code></td><td class="num">7</td><td class="num">9</td><td class="num">11</td><td class="num">12</td></tr>
+        <tr><td><code>DIVD F10, F0, F6</code></td><td class="num">8</td><td class="num">21</td><td class="num">61</td><td class="num">62</td></tr>
+        <tr><td><code>ADDD F6, F8, F2</code></td><td class="num">13</td><td class="num">14</td><td class="num">16</td><td class="num">22</td></tr>
+      </table></div>
+      <p>The issue column only increases (in-order issue), but writes complete out of order: SUBD writes at 12, before MULTD at 20, and ADDD writes at 22, long before DIVD at 62. The reasoning behind each number:</p>
+      <ul>
+        <li><strong>Cycle 2:</strong> can LD2 issue? No. The integer unit is busy with LD1 (structural hazard), so LD2 waits, and nothing behind it can issue.</li>
+        <li><strong>Cycle 3:</strong> can MULTD issue? No. Issue is in order and LD2 is still stuck ahead of it.</li>
+        <li><strong>Cycle 4:</strong> LD1 writes F6 and frees the integer unit. <strong>Cycle 5:</strong> LD2 issues.</li>
+        <li><strong>Cycles 6 to 8:</strong> MULTD, SUBD and DIVD issue to Mult1, Add and Divide. At cycle 7, can MULTD read operands? No. F2 is still pending from the integer unit (Qj = Integer, Rj = No), a RAW wait.</li>
+        <li><strong>Cycle 8:</strong> LD2 writes F2. The lecture shows this cycle in two halves: in the first half DIVD issues; in the second half LD2's write clears the Qj/Qk entries waiting on Integer and sets their R flags to Yes.</li>
+        <li><strong>Cycle 9:</strong> MULTD and SUBD both read operands; Mult1 has 10 cycles remaining and Add has 2. Can ADDD issue? No. The single Add unit is busy with SUBD (structural).</li>
+        <li><strong>Cycles 11 to 12:</strong> SUBD completes at 11 and writes F8 at 12, freeing the adder. Can DIVD read operands at 12? No. F0 is still being computed by Mult1.</li>
+        <li><strong>Cycles 13 to 16:</strong> ADDD issues at 13, reads F8 and F2 at 14, and completes at 16.</li>
+        <li><strong>Cycles 17 to 21: WAR hazard.</strong> ADDD wants to write F6, but DIVD still lists F6 as a source with Rk = Yes (ready, not yet read), because DIVD cannot read operands until F0 arrives. ADDD's write is held. MULTD completes at 19 and writes F0 at 20. DIVD reads F0 and F6 at 21, which clears the WAR hazard.</li>
+        <li><strong>Cycle 22:</strong> ADDD finally writes F6. DIVD runs its 40 cycles, completes at 61, and writes F10 at 62.</li>
+      </ul>
+    </div>
+
+    <p>Two snapshots of the functional-unit status make the key moments concrete.</p>
+    <div class="table-wrap"><table>
+      <caption>Cycle 8, after LD2 writes F2. Register result status: F0 = Mult1, F8 = Add, F10 = Divide.</caption>
+      <tr><th>Unit</th><th>Busy</th><th>Op</th><th>Fi</th><th>Fj</th><th>Fk</th><th>Qj</th><th>Qk</th><th>Rj</th><th>Rk</th></tr>
+      <tr><td>Integer</td><td>No</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>Mult1</td><td>Yes</td><td>Mult</td><td>F0</td><td>F2</td><td>F4</td><td></td><td></td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Mult2</td><td>No</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>Add</td><td>Yes</td><td>Sub</td><td>F8</td><td>F6</td><td>F2</td><td></td><td></td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Divide</td><td>Yes</td><td>Div</td><td>F10</td><td>F0</td><td>F6</td><td>Mult1</td><td></td><td>No</td><td>Yes</td></tr>
+    </table></div>
+    <div class="table-wrap"><table>
+      <caption>Cycle 17, the WAR hazard (the first column is cycles remaining). ADDD's destination F6 matches DIVD's unread source F6. Register result status: F0 = Mult1, F6 = Add, F10 = Divide.</caption>
+      <tr><th class="num">Left</th><th>Unit</th><th>Busy</th><th>Op</th><th>Fi</th><th>Fj</th><th>Fk</th><th>Qj</th><th>Qk</th><th>Rj</th><th>Rk</th></tr>
+      <tr><td class="num"></td><td>Integer</td><td>No</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td class="num">2</td><td>Mult1</td><td>Yes</td><td>Mult</td><td>F0</td><td>F2</td><td>F4</td><td></td><td></td><td>No</td><td>No</td></tr>
+      <tr><td class="num"></td><td>Mult2</td><td>No</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td class="num">0</td><td>Add</td><td>Yes</td><td>Add</td><td><strong>F6</strong></td><td>F8</td><td>F2</td><td></td><td></td><td>No</td><td>No</td></tr>
+      <tr><td class="num"></td><td>Divide</td><td>Yes</td><td>Div</td><td>F10</td><td>F0</td><td><strong>F6</strong></td><td>Mult1</td><td></td><td>No</td><td><strong>Yes</strong></td></tr>
+    </table></div>
+
+    <p>The same run as a pipeline diagram (Iss = issued and waiting, Rd = read operands, M<i>k</i>/A<i>k</i>/D<i>k</i> = execute cycle <i>k</i>, Wb = write result). ADDD's "A2" repeats over cycles 16 to 21 to show it holding its finished result while the WAR hazard keeps it from writing.</p>
+    <div class="table-wrap"><table>
+      <caption>Cycles 1 to 12.</caption>
+      <tr><th>Instr</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th></tr>
+      <tr><td>LD F6</td><td>Iss</td><td>Rd</td><td>Ex</td><td>Wb</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>LD F2</td><td></td><td></td><td></td><td></td><td>Iss</td><td>Rd</td><td>Ex</td><td>Wb</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>MULTD</td><td></td><td></td><td></td><td></td><td></td><td>Iss</td><td>Iss</td><td>Iss</td><td>Rd</td><td>M1</td><td>M2</td><td>M3</td></tr>
+      <tr><td>SUBD</td><td></td><td></td><td></td><td></td><td></td><td></td><td>Iss</td><td>Iss</td><td>Rd</td><td>A1</td><td>A2</td><td>Wb</td></tr>
+      <tr><td>DIVD</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td></tr>
+      <tr><td>ADDD</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+    </table></div>
+    <div class="table-wrap"><table>
+      <caption>Cycles 13 to 22, then 62 (DIVD runs D1 to D40 in cycles 22 to 61).</caption>
+      <tr><th>Instr</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th><th>21</th><th>22</th><th>62</th></tr>
+      <tr><td>LD F6</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>LD F2</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>MULTD</td><td>M4</td><td>M5</td><td>M6</td><td>M7</td><td>M8</td><td>M9</td><td>M10</td><td>Wb</td><td></td><td></td><td></td></tr>
+      <tr><td>SUBD</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>DIVD</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Iss</td><td>Rd</td><td>D1</td><td>Wb</td></tr>
+      <tr><td>ADDD</td><td>Iss</td><td>Rd</td><td>A1</td><td>A2</td><td>A2</td><td>A2</td><td>A2</td><td>A2</td><td>A2</td><td>Wb</td><td></td></tr>
+    </table></div>
+
+    <h3>Limitations of scoreboarding</h3>
+    <p>A scoreboard's performance is limited by the number and types of functional units, the number of instruction-buffer entries (the scoreboard size), and the amount of ILP in the application, meaning its RAW hazards. Above all it is limited by antidependences (WAR) and output dependences (WAW). In-order issue that stalls on WAW and structural hazards restricts the scheduler, and WAR stalls are especially harmful in loops. Successive loop iterations reuse the same register names, so false dependences stop the hardware from overlapping iterations (a kind of hardware loop unrolling). Removing these name conflicts is exactly what register renaming does.</p>
+
+    <h2 id="tomasulo">Tomasulo's algorithm</h2>
+    <p><strong>Tomasulo's algorithm</strong> was first used in the IBM 360/91 in the late 1960s. It resembles scoreboarding but adds <strong>register renaming</strong>, and its central structure is the <strong>reservation station</strong>. Its scheduling ideas led directly to the Alpha 21264, HP PA-8000, MIPS R10K, Pentium III, Pentium 4 and PowerPC 604, which is why the lecture calls it a very important topic.</p>
+
+    <h3>Reservation stations and the common data bus</h3>
+    <p>A <strong>reservation station (RS)</strong> is a buffer in front of a functional unit that holds an issued instruction until its operands are ready. Control is <strong>distributed</strong> among the stations rather than centralized in one scoreboard. The scoreboard's instruction buffer effectively becomes the reservation stations, with two important differences. First, a station fetches and buffers each operand as soon as it is available, so the instruction does not have to read registers at execute time, and its two operands do not have to become available at the same moment. Second, a pending instruction names the <em>reservation stations</em> that will produce its inputs, not the registers.</p>
+    <p>Results travel on the <strong>common data bus (CDB)</strong>. An ordinary data bus carries data plus a destination ("go to"). The CDB carries data plus a source ("come from"): 64 bits of data and a 4-bit tag naming the functional unit or station that produced it. The producer broadcasts once, and every waiting station, store buffer or register whose expected tag matches grabs the value. This is how Tomasulo forwards results directly into waiting instructions.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 400" width="760" role="img" aria-label="Tomasulo organization with op queue, registers, load and store buffers, reservation stations and common data bus">
+        <defs>
+          <marker id="c3-arrow7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+          <marker id="c3-arrowg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5c8a3a"/></marker>
+        </defs>
+        <text x="80" y="22" text-anchor="middle" font-size="13" fill="#333">from memory</text>
+        <line x1="80" y1="28" x2="80" y2="58" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow7)"/>
+        <rect x="30" y="60" width="100" height="90" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <g stroke="#555" stroke-width="1"><line x1="30" y1="90" x2="130" y2="90"/><line x1="30" y1="120" x2="130" y2="120"/></g>
+        <g font-size="12" fill="#333" text-anchor="middle"><text x="80" y="80">Load1</text><text x="80" y="110">Load2</text><text x="80" y="140">Load3</text></g>
+        <text x="180" y="98" text-anchor="middle" font-size="12" fill="#555">load</text><text x="180" y="113" text-anchor="middle" font-size="12" fill="#555">buffers</text>
+        <rect x="230" y="30" width="110" height="90" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <g stroke="#555" stroke-width="1"><line x1="230" y1="52" x2="340" y2="52"/><line x1="230" y1="75" x2="340" y2="75"/><line x1="230" y1="98" x2="340" y2="98"/></g>
+        <text x="285" y="20" text-anchor="middle" font-size="13" fill="#333">FP op queue</text>
+        <rect x="420" y="30" width="170" height="70" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="505" y="58" text-anchor="middle" font-size="13" fill="#333">FP registers</text>
+        <text x="505" y="78" text-anchor="middle" font-size="11" fill="#555">+ register result status</text>
+        <text x="505" y="92" text-anchor="middle" font-size="11" fill="#555">(which RS writes each)</text>
+        <rect x="640" y="150" width="100" height="60" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <g stroke="#555" stroke-width="1"><line x1="640" y1="170" x2="740" y2="170"/><line x1="640" y1="190" x2="740" y2="190"/></g>
+        <text x="690" y="165" text-anchor="middle" font-size="12" fill="#333">store buffers</text>
+        <line x1="690" y1="210" x2="690" y2="246" stroke="#555" stroke-width="1.5" marker-end="url(#c3-arrow7)"/>
+        <text x="690" y="262" text-anchor="middle" font-size="12" fill="#333">to memory</text>
+        <rect x="170" y="190" width="180" height="66" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <g stroke="#5c8a3a" stroke-width="1"><line x1="170" y1="212" x2="350" y2="212"/><line x1="170" y1="234" x2="350" y2="234"/><line x1="220" y1="190" x2="220" y2="256"/></g>
+        <g font-size="12" fill="#333"><text x="176" y="206">Add1</text><text x="176" y="228">Add2</text><text x="176" y="250">Add3</text></g>
+        <text x="285" y="206" text-anchor="middle" font-size="11" fill="#555">Op Vj Vk Qj Qk</text>
+        <rect x="420" y="190" width="180" height="44" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <g stroke="#5c8a3a" stroke-width="1"><line x1="420" y1="212" x2="600" y2="212"/><line x1="476" y1="190" x2="476" y2="234"/></g>
+        <g font-size="12" fill="#333"><text x="426" y="206">Mult1</text><text x="426" y="228">Mult2</text></g>
+        <text x="538" y="206" text-anchor="middle" font-size="11" fill="#555">Op Vj Vk Qj Qk</text>
+        <text x="385" y="180" text-anchor="middle" font-size="12" fill="#555">reservation stations</text>
+        <rect x="200" y="290" width="120" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="260" y="312" text-anchor="middle" font-size="13" fill="#333">FP adders</text>
+        <rect x="450" y="290" width="120" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="510" y="312" text-anchor="middle" font-size="13" fill="#333">FP multipliers</text>
+        <g stroke="#555" stroke-width="1.5" fill="none" marker-end="url(#c3-arrow7)">
+          <line x1="260" y1="256" x2="260" y2="288"/>
+          <line x1="510" y1="234" x2="510" y2="288"/>
+          <polyline points="285,120 285,160 240,160 240,188"/>
+          <polyline points="285,160 470,160 470,188"/>
+          <polyline points="480,100 480,140 300,140 300,188"/>
+          <polyline points="530,100 530,188"/>
+          <polyline points="570,100 570,125 690,125 690,148"/>
+        </g>
+        <line x1="20" y1="365" x2="745" y2="365" stroke="#5c8a3a" stroke-width="3"/>
+        <text x="385" y="388" text-anchor="middle" font-size="13" fill="#333">common data bus (CDB): result + tag of producing unit</text>
+        <g stroke="#5c8a3a" stroke-width="2" fill="none">
+          <line x1="80" y1="150" x2="80" y2="363" marker-end="url(#c3-arrowg)"/>
+          <line x1="260" y1="324" x2="260" y2="363" marker-end="url(#c3-arrowg)"/>
+          <line x1="510" y1="324" x2="510" y2="363" marker-end="url(#c3-arrowg)"/>
+          <polyline points="362,365 362,245 352,245" marker-end="url(#c3-arrowg)"/>
+          <polyline points="610,365 610,224 602,224" marker-end="url(#c3-arrowg)"/>
+          <polyline points="732,365 732,212" marker-end="url(#c3-arrowg)"/>
+          <polyline points="745,365 745,65 592,65" marker-end="url(#c3-arrowg)"/>
+        </g>
+      </svg>
+      <figcaption>Figure 7. Tomasulo's organization. Instructions issue from the FP op queue into reservation stations, taking register values or producer tags. Load buffers, FP adders and FP multipliers broadcast results on the common data bus (green), which feeds back to the reservation stations, the store buffers and the register file.</figcaption>
+    </figure>
+
+    <h3>Reservation station fields</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td>Op</td><td>The operation to perform</td></tr>
+      <tr><td>Vj, Vk</td><td>The <em>values</em> of the source operands. Store buffers have a V field holding the value to be stored.</td></tr>
+      <tr><td>Qj, Qk</td><td>The reservation stations that will produce the source operands. Zero (blank) means the value is already in Vj or Vk, so no separate ready flags are needed as in the scoreboard.</td></tr>
+      <tr><td>Busy</td><td>The station (and its unit) is occupied</td></tr>
+      <tr><td>Register result status</td><td>Per register: which station will write it, or blank if no pending instruction writes it</td></tr>
+    </table></div>
+    <p>The essential difference from the scoreboard is in the source fields. The scoreboard's Fj and Fk hold register <em>names</em>, so an instruction must read the register file later, which is what exposes it to WAR hazards. Tomasulo's Vj and Vk hold the <em>values</em> themselves, or Qj and Qk hold the tags of whoever will produce them.</p>
+
+    <h3>Register renaming</h3>
+    <p>Register renaming dynamically changes register names to eliminate false dependences. The idea is that architectural registers are <em>names</em>, not storage locations. The machine has many more locations (reservation stations, or physical registers in later designs) than names (the logical or architectural registers), and it maps names to locations dynamically. In Tomasulo's algorithm the renaming happens at issue: each source register specifier is replaced by the name of the reservation station that will produce it, or by the value if it is already available. Register-file values are <em>copied</em> into the reservation station at issue, which is what removes WAR hazards. The lecture notes that this technique was used in the Pentium III, Pentium M and PowerPC 604. Figure 8 applies it to the quiz code from earlier.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Register renaming example showing reservation station tags replacing register names">
+        <text x="150" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Program order (architectural names)</text>
+        <text x="520" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="#333">After issue (reservation station contents)</text>
+        <g font-size="13" fill="#333">
+          <rect x="20" y="36" width="260" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="34" y="58">1  DIVD F0, F2, F4</text>
+          <rect x="20" y="80" width="260" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="34" y="102">2  ADDD F10, F0, F8</text>
+          <rect x="20" y="124" width="260" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="34" y="146">3  SUBD F8, F8, F14</text>
+          <rect x="20" y="168" width="260" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="34" y="190">4  MULTD F10, F8, F14</text>
+          <rect x="330" y="36" width="400" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="344" y="58">Mult1: DIVD,  Vj = R(F2),  Vk = R(F4)</text>
+          <rect x="330" y="80" width="400" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="344" y="102">Add1: ADDD,  Qj = Mult1,  Vk = R(F8)</text>
+          <rect x="330" y="124" width="400" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="344" y="146">Add2: SUBD,  Vj = R(F8),  Vk = R(F14)</text>
+          <rect x="330" y="168" width="400" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="344" y="190">Mult2: MULTD,  Qj = Add2,  Vk = R(F14)</text>
+        </g>
+        <text x="20" y="232" font-size="13" font-weight="600" fill="#333">Register result status after each issue</text>
+        <g font-size="12" fill="#333">
+          <rect x="20" y="244" width="720" height="70" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="34" y="264">after 1: F0 = Mult1</text>
+          <text x="210" y="264">after 2: F0 = Mult1, F10 = Add1</text>
+          <text x="470" y="264">after 3: F0 = Mult1, F10 = Add1, F8 = Add2</text>
+          <text x="34" y="286">after 4: F0 = Mult1, F8 = Add2, F10 = Mult2 (Add1's later broadcast does not update F10: the tag no longer matches)</text>
+          <text x="34" y="306">WAR on F8 (2 then 3) is gone: ADDD copied the old F8 value. WAW on F10 (2 then 4) is gone: only Mult2 may write F10.</text>
+        </g>
+      </svg>
+      <figcaption>Figure 8. Renaming at issue. Sources become values copied from the register file, written R(Fx), or tags of the producing station. The true dependences survive as tags (Add1 waits on Mult1, Mult2 waits on Add2); the false ones disappear.</figcaption>
+    </figure>
+    <p>In Figure 8, ADDD's dependence on F0 turns into a wait on tag Mult1, and MULTD's dependence on F8 turns into a wait on tag Add2: the true dependences are preserved. SUBD can write F8 whenever it likes, because ADDD already holds a copy of the old F8. Both ADDD and MULTD write F10, but the register result status points only at the latest writer, Mult2, so when ADDD broadcasts on the CDB the register file ignores it. Consumers that needed ADDD's value still receive it through the Add1 tag.</p>
+
+    <h3>The three Tomasulo steps</h3>
+    <ol>
+        <li><strong>Issue.</strong> Take the next instruction from the FP op queue. If a matching reservation station is free (no structural hazard), issue the instruction and send it its operands: values from the register file when available, otherwise the tags of the producing stations. This step renames the registers and updates the register result status for the destination.</li>
+        <li><strong>Execute.</strong> When both operands are present, execute. If they are not, watch the CDB for the missing results.</li>
+        <li><strong>Write result.</strong> Broadcast the result and its tag on the CDB to every waiting unit, including the register file and the store buffers, and mark the reservation station free.</li>
+    </ol>
+    <p>Compared with the scoreboard's four steps, there is no separate step that reads the register file, and there is no WAR check at write time.</p>
+
+    <h3>Worked example: Tomasulo cycle by cycle</h3>
+    <p>The same six instructions run on a machine with three load buffers (Load1 to Load3), three add stations (Add1 to Add3) and two multiply stations (Mult1, Mult2, which also handle divide). In the tables, M(A1) is the value loaded from address A1 = 34 + R2, M(A2) the value from A2 = 45 + R3, and R(F4) the value of F4 read at issue. (M&minus;M) is SUBD's result, (M&minus;M+M) is ADDD's, and M*F4 is MULTD's. From the tables, a load takes 2 cycles to complete after issue, add/subtract 2 cycles, multiply 10 and divide 40. A value broadcast in cycle $t$ lets a waiting station start executing in cycle $t+1$.</p>
+
+    <div class="box example"><span class="box-title">Worked example: Tomasulo timeline</span>
+      <div class="table-wrap"><table>
+        <caption>Final instruction status (Tomasulo has no separate read-operands step).</caption>
+        <tr><th>Instruction</th><th>Station</th><th class="num">Issue</th><th class="num">Exec complete</th><th class="num">Write result</th></tr>
+        <tr><td><code>LD F6, 34(R2)</code></td><td>Load1</td><td class="num">1</td><td class="num">3</td><td class="num">4</td></tr>
+        <tr><td><code>LD F2, 45(R3)</code></td><td>Load2</td><td class="num">2</td><td class="num">4</td><td class="num">5</td></tr>
+        <tr><td><code>MULTD F0, F2, F4</code></td><td>Mult1</td><td class="num">3</td><td class="num">15</td><td class="num">16</td></tr>
+        <tr><td><code>SUBD F8, F6, F2</code></td><td>Add1</td><td class="num">4</td><td class="num">7</td><td class="num">8</td></tr>
+        <tr><td><code>DIVD F10, F0, F6</code></td><td>Mult2</td><td class="num">5</td><td class="num">56</td><td class="num">57</td></tr>
+        <tr><td><code>ADDD F6, F8, F2</code></td><td>Add2</td><td class="num">6</td><td class="num">10</td><td class="num">11</td></tr>
+      </table></div>
+      <ul>
+        <li><strong>Cycles 1 to 2:</strong> both loads issue in consecutive cycles, into Load1 (address 34 + R2) and Load2 (address 45 + R3). Unlike the scoreboard machine, this one can have several loads in flight.</li>
+        <li><strong>Cycle 3:</strong> MULTD issues to Mult1 with Vk = R(F4) and Qj = Load2. Register names have been replaced by station names, and MULTD has issued at cycle 3, against cycle 6 on the scoreboard. Load1 completes. Nothing is waiting on Load1 yet except register F6.</li>
+        <li><strong>Cycle 4:</strong> Load1 broadcasts M(A1), so F6 = M(A1). SUBD issues to Add1 and takes Vj = M(A1) directly, with Qk = Load2. Load2 completes; Mult1, Add1 and register F2 are waiting on it.</li>
+        <li><strong>Cycle 5:</strong> Load2 broadcasts M(A2). Mult1 gets Vj = M(A2) and starts its 10-cycle count; Add1 gets Vk = M(A2) and starts its 2-cycle count. DIVD issues to Mult2 with Qj = Mult1 and Vk = M(A1), a <em>copy</em> of F6's current value.</li>
+        <li><strong>Cycle 6:</strong> ADDD issues to Add2 with Qj = Add1 and Vk = M(A2). On the scoreboard it could not issue until cycle 13; here there are three add stations, so there is no structural stall. F6's register result status becomes Add2.</li>
+        <li><strong>Cycles 7 to 8:</strong> SUBD completes at 7 and broadcasts (M&minus;M) at 8. Add2 captures it and starts; F8 = (M&minus;M).</li>
+        <li><strong>Cycles 10 to 11:</strong> ADDD completes at 10 and writes (M&minus;M+M) to F6 at 11, against cycle 22 on the scoreboard. Only register F6 is waiting on Add2. DIVD holds its own copy of the old F6, so there is no WAR stall. By cycle 11 all the short instructions are done.</li>
+        <li><strong>Cycles 15 to 16:</strong> MULTD completes at 15 and broadcasts M*F4 at 16. Mult2 captures it and starts its 40-cycle divide.</li>
+        <li><strong>Cycles 56 to 57:</strong> DIVD completes at 56 and writes F10 at 57.</li>
+      </ul>
+    </div>
+
+    <div class="table-wrap"><table>
+      <caption>Reservation stations at cycle 6 (first column: cycles remaining). Register result status: F0 = Mult1, F2 = M(A2), F6 = Add2, F8 = Add1, F10 = Mult2.</caption>
+      <tr><th class="num">Left</th><th>Name</th><th>Busy</th><th>Op</th><th>Vj</th><th>Vk</th><th>Qj</th><th>Qk</th></tr>
+      <tr><td class="num">1</td><td>Add1</td><td>Yes</td><td>SUBD</td><td>M(A1)</td><td>M(A2)</td><td></td><td></td></tr>
+      <tr><td class="num"></td><td>Add2</td><td>Yes</td><td>ADDD</td><td></td><td>M(A2)</td><td>Add1</td><td></td></tr>
+      <tr><td class="num"></td><td>Add3</td><td>No</td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td class="num">9</td><td>Mult1</td><td>Yes</td><td>MULTD</td><td>M(A2)</td><td>R(F4)</td><td></td><td></td></tr>
+      <tr><td class="num"></td><td>Mult2</td><td>Yes</td><td>DIVD</td><td></td><td>M(A1)</td><td>Mult1</td><td></td></tr>
+    </table></div>
+    <div class="box tip"><span class="box-title">Note on the slide</span><p>The lecture's tables keep showing F6 = M(A1) in the register result status for cycles 6 to 9 and switch to Add2 only at cycle 10. By the algorithm, F6 points at Add2 from the moment ADDD issues in cycle 6, as shown above.</p></div>
+    <p>The F6 entry matters: any instruction issued after ADDD that reads F6 must wait for tag Add2, not use the stale M(A1). DIVD, which issued before ADDD, correctly holds M(A1). Seeing both at once is the clearest picture of renaming: two instructions refer to "F6" and get two different values, exactly as program order requires.</p>
+
+    <h2 id="comparison">Scoreboard versus Tomasulo</h2>
+    <p>Running both schemes on the same code gives a direct comparison:</p>
+    <div class="table-wrap"><table>
+      <tr><th rowspan="2">Instruction</th><th colspan="4">Scoreboard</th><th colspan="3">Tomasulo</th></tr>
+      <tr><th class="num">Issue</th><th class="num">Read</th><th class="num">Exec</th><th class="num">Write</th><th class="num">Issue</th><th class="num">Exec</th><th class="num">Write</th></tr>
+      <tr><td><code>LD F6</code></td><td class="num">1</td><td class="num">2</td><td class="num">3</td><td class="num">4</td><td class="num">1</td><td class="num">3</td><td class="num">4</td></tr>
+      <tr><td><code>LD F2</code></td><td class="num">5</td><td class="num">6</td><td class="num">7</td><td class="num">8</td><td class="num">2</td><td class="num">4</td><td class="num">5</td></tr>
+      <tr><td><code>MULTD F0</code></td><td class="num">6</td><td class="num">9</td><td class="num">19</td><td class="num">20</td><td class="num">3</td><td class="num">15</td><td class="num">16</td></tr>
+      <tr><td><code>SUBD F8</code></td><td class="num">7</td><td class="num">9</td><td class="num">11</td><td class="num">12</td><td class="num">4</td><td class="num">7</td><td class="num">8</td></tr>
+      <tr><td><code>DIVD F10</code></td><td class="num">8</td><td class="num">21</td><td class="num">61</td><td class="num">62</td><td class="num">5</td><td class="num">56</td><td class="num">57</td></tr>
+      <tr><td><code>ADDD F6</code></td><td class="num">13</td><td class="num">14</td><td class="num">16</td><td class="num">22</td><td class="num">6</td><td class="num">10</td><td class="num">11</td></tr>
+    </table></div>
+    <p>The scoreboard (as in the CDC 6600) finishes at cycle 62 and Tomasulo at 57. The long divide dominates both totals, but every other instruction finishes far earlier under Tomasulo, and ADDD finishes at 11 instead of 22. The lecture names two reasons the scoreboard takes longer, and the trace shows a third:</p>
+    <ul>
+        <li><strong>Structural hazards.</strong> One integer unit forces LD2 to wait until cycle 5, and one adder keeps ADDD from issuing until cycle 13. Tomasulo has three load buffers and three add stations.</li>
+        <li><strong>Lack of forwarding.</strong> The scoreboard writes results to the register file, and consumers read them in a later cycle. Tomasulo's CDB delivers results straight into waiting stations.</li>
+        <li><strong>The WAR stall.</strong> The scoreboard held ADDD's write from cycle 17 to 22. Tomasulo avoided it by copying F6's value into DIVD's station at issue.</li>
+    </ul>
+    <p>Both schemes issue in order and execute and complete out of order. The lecture summarizes the differences in four points:</p>
+    <ol>
+        <li>Tomasulo does no explicit WAW or WAR checking. Renaming and value copying make both impossible.</li>
+        <li>The CDB broadcasts results instead of consumers waiting to read registers.</li>
+        <li>Loads and stores are treated like ordinary functional units, with their own buffers.</li>
+        <li>Control is distributed in reservation stations instead of centralized in one scoreboard.</li>
+    </ol>
+    <div class="box key"><span class="box-title">Key idea</span><p>In Tomasulo's algorithm, reservation stations distribute RAW hazard detection, renaming eliminates WAW hazards, and buffering operand values in the stations removes WAR hazards. The price is the CDB, which the lecture calls the "Achilles heel" of the design: every station must associatively compare its tags against each broadcast, and with one bus only one result can complete per cycle. Adding more CDBs for multiple writebacks per cycle is expensive. For memory, a load's address is compared with the addresses in the store buffer so that a load does not overtake a store to the same location.</p></div>
+    <p>The lectures do not go further than this. The two-step structure (issue in order, execute out of order) is the core of every modern out-of-order processor, which adds superscalar issue on top. Those later machines keep the results of finished instructions in a reorder buffer until they can commit in program order, which provides precise exceptions and makes it possible to squash mispredicted work. That material is beyond what these lectures cover.</p>
+
+    <h2 id="topdown">Where the slots go: top-down analysis</h2>
+    <p>Prediction and out-of-order scheduling never remove every stall. To find out which mechanism is losing performance on a real program, Intel's <strong>top-down method</strong> (A. Yasin, "A Top-Down Method for Performance Analysis and Counters Architecture") classifies every <em>pipeline slot</em>, meaning one opportunity per cycle to issue one micro-operation, into exactly one of four top-level categories, each of which the hardware counters can measure:</p>
+    <ul>
+        <li><strong>Frontend Bound</strong>: the front end did not deliver a micro-op, for example because of instruction-cache or iTLB misses.</li>
+        <li><strong>Bad Speculation</strong>: a micro-op was delivered but its work was thrown away, mostly because of branch mispredictions.</li>
+        <li><strong>Retiring</strong>: the slot did useful work that retired.</li>
+        <li><strong>Backend Bound</strong>: micro-ops were available but could not proceed, either because execution resources were busy (core bound) or because they were waiting on memory (memory bound).</li>
+    </ul>
+    <p>Each category is then broken down further. Analysis starts at the top and descends only into the branch that dominates, which is why the method scales to complex microarchitectures. Intel VTune presents this hierarchy for any hotspot that is CPU bound.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Top-down hierarchy with four level-one categories and their children">
+        <rect x="200" y="12" width="360" height="30" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="380" y="32" text-anchor="middle" font-size="13" fill="#333">Pipeline slots of a CPU-bound hotspot</text>
+        <g stroke="#555" stroke-width="1.5" fill="none">
+          <polyline points="380,42 380,56"/><polyline points="95,56 665,56"/>
+          <line x1="95" y1="56" x2="95" y2="70"/><line x1="285" y1="56" x2="285" y2="70"/><line x1="475" y1="56" x2="475" y2="70"/><line x1="665" y1="56" x2="665" y2="70"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="20" y="70" width="150" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="95" y="92">Frontend Bound</text>
+          <rect x="210" y="70" width="150" height="34" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="285" y="92">Bad Speculation</text>
+          <rect x="400" y="70" width="150" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="475" y="92">Retiring</text>
+          <rect x="590" y="70" width="150" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="665" y="92">Backend Bound</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5" fill="none">
+          <polyline points="95,104 95,116 55,116 55,130"/><polyline points="95,116 135,116 135,130"/>
+          <polyline points="285,104 285,116 245,116 245,130"/><polyline points="285,116 325,116 325,130"/>
+          <polyline points="475,104 475,116 435,116 435,130"/><polyline points="475,116 515,116 515,130"/>
+          <polyline points="665,104 665,116 625,116 625,130"/><polyline points="665,116 705,116 705,130"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="18" y="130" width="74" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.2"/><text x="55" y="147">Fetch</text><text x="55" y="162">latency</text>
+          <rect x="98" y="130" width="74" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.2"/><text x="135" y="147">Fetch</text><text x="135" y="162">bandwidth</text>
+          <rect x="208" y="130" width="74" height="40" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.2"/><text x="245" y="147">Branch</text><text x="245" y="162">mispredicts</text>
+          <rect x="288" y="130" width="74" height="40" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.2"/><text x="325" y="147">Machine</text><text x="325" y="162">clears</text>
+          <rect x="398" y="130" width="74" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.2"/><text x="435" y="154">Base</text>
+          <rect x="478" y="130" width="74" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.2"/><text x="515" y="147">Micro</text><text x="515" y="162">sequencer</text>
+          <rect x="588" y="130" width="74" height="40" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.2"/><text x="625" y="147">Core</text><text x="625" y="162">bound</text>
+          <rect x="668" y="130" width="74" height="40" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.2"/><text x="705" y="147">Memory</text><text x="705" y="162">bound</text>
+        </g>
+        <g font-size="11" fill="#555" text-anchor="middle">
+          <text x="55" y="190">iTLB miss</text><text x="55" y="205">iCache miss</text><text x="55" y="220">branch resteers</text><text x="55" y="235">other</text>
+          <text x="135" y="190">fetch src 1</text><text x="135" y="205">fetch src 2</text>
+          <text x="435" y="190">FP-arith</text><text x="435" y="205">(scalar, vector)</text><text x="435" y="220">other</text>
+          <text x="625" y="190">divider</text><text x="625" y="205">execution port</text><text x="625" y="220">utilization</text><text x="625" y="235">(0, 1, 2 or</text><text x="625" y="250">3+ ports)</text>
+          <text x="705" y="190">stores bound</text><text x="705" y="205">L1 bound</text><text x="705" y="220">L2 bound</text><text x="705" y="235">L3 bound</text><text x="705" y="250">ext. memory</text><text x="705" y="265">(bandwidth,</text><text x="705" y="280">latency)</text>
+        </g>
+        <text x="20" y="315" font-size="12" fill="#555">Level 1 (top row of boxes), level 2 (small boxes), deeper levels listed beneath each level-2 box.</text>
+      </svg>
+      <figcaption>Figure 9. The top-down hierarchy as presented in the lecture. Each pipeline slot is charged to exactly one leaf. Analysis descends only into the dominant branch.</figcaption>
+    </figure>
+
+    <p>The categories map onto this chapter. <em>Bad Speculation</em> is the cost of branch misprediction and its recovery, and the "Machine clears" leaf covers other pipeline flushes. <em>Frontend Bound</em> includes "branch resteers": cycles lost redirecting fetch after a branch, which a better BTB reduces. <em>Core Bound</em> measures limited ILP and busy execution units, which out-of-order scheduling attacks. <em>Memory Bound</em> leads into the memory hierarchy in <a href="04-caches.html">Chapter 4</a>.</p>
+    <p>A published study of warehouse-scale computers (Kanev et al., "Profiling a warehouse-scale computer") applied this breakdown to Google services such as search, ads, gmail, bigtable and video, and to SPEC CPU2006 benchmarks. Back-end bound slots were the largest share for most workloads, and retiring was small for the warehouse-scale workloads. The paper's conclusion is that SPEC CPU2006 does not show the combination of low retirement rates and high front-end boundedness that the warehouse-scale workloads have.</p>
+    <div class="box tip"><span class="box-title">Measuring well</span><p>Counter-based measurements need steady behavior. Run the code many times in a loop instead of once, repeat each experiment, and report the average and the variance. Make sure nothing else is running on the machine so that you profile only your own program.</p></div>
+    <div class="box lab"><span class="box-title">In the labs</span><p>Every lab uses this top-down breakdown as its first diagnostic (see <a href="labs.html#setup">the lab setup</a>). In <a href="labs.html#lab1">Lab 1</a>, the random-sign <code>relu</code> branch shows up as about 58% Bad Speculation. A sum compiled at <code>-O0</code> keeps its accumulator in memory, so every iteration stores the running total and the next iteration loads it back. That store-to-load dependence chain serializes the loop: each addition waits for the previous store to be loaded back. The profile charges it to Core Bound, not Memory Bound, because the loop is limited by the latency of the dependence chain rather than by cache misses.</p></div>
+
+    <h2 id="summary">Summary</h2>
+    <ul>
+        <li>Branches resolve late (in X for the five-stage pipeline). Under predict-not-taken, a taken branch flushes two instructions. The branch CPI is $1 + f_{\text{br}} \times \text{mispredict rate} \times \text{penalty}$: 1.3 with 20% branches, 75% taken and a 2-cycle penalty, and 1.02 with 95% prediction accuracy.</li>
+        <li>Speculation runs past unresolved branches and squashes the wrong path. Squashing restores architectural state but not cache state, which Spectre exploits as a timing side channel.</li>
+        <li>A 1-bit predictor mispredicts twice per loop exit; a 2-bit saturating counter mispredicts once, because it needs two misses to flip. On <code>TTTN</code> repeated, that is 50% vs 67% overall (75% in steady state).</li>
+        <li>A BHT is indexed by low PC bits. Two-level predictors index a PHT by global history to capture correlation between branches; gshare XORs history with the PC. Tournament predictors choose per branch between local and global predictions.</li>
+        <li>The BTB, a tagged cache of targets checked by every fetch, supplies the target address in IF; the RAS predicts returns. Perceptron and CNN (BranchNet) predictors learn from longer histories.</li>
+        <li>Dynamic scheduling splits decode into in-order issue and out-of-order read operands. Out-of-order completion exposes WAR and WAW (name) hazards in addition to true RAW dependences.</li>
+        <li>A scoreboard checks structural and WAW hazards at issue, RAW at read operands, and WAR at write result, using instruction status, functional-unit status (Busy, Op, Fi, Fj, Fk, Qj, Qk, Rj, Rk) and register result status. In the example it finishes at cycle 62, and ADDD's write is held until 22 by a WAR hazard.</li>
+        <li>Tomasulo's algorithm uses reservation stations (Op, Vj, Vk, Qj, Qk, Busy), renaming at issue and CDB broadcast. Copying values removes WAR hazards, and pointing the register status at the newest writer removes WAW hazards. It finishes the same code at cycle 57, with ADDD done at 11.</li>
+        <li>The CDB is Tomasulo's bottleneck: associative tag matching, and one result per bus per cycle.</li>
+        <li>Top-down analysis charges each pipeline slot to Frontend Bound, Bad Speculation, Retiring or Backend Bound (Core or Memory), and then drills down into the dominant category.</li>
+    </ul>
+
+    <h2 id="practice">Practice questions</h2>
+    <details class="qa"><summary>A program has 25% branches, 60% of them taken. The pipeline predicts not-taken and a taken branch costs 3 cycles. What is the CPI, and what is it with a predictor that is 90% accurate?</summary>
+      <p>Predict not-taken mispredicts every taken branch: $\text{CPI} = 1 + 0.25 \times 0.6 \times 3 = 1.45$. With 90% accuracy, 10% of branches are mispredicted: $\text{CPI} = 1 + 0.25 \times 0.1 \times 3 = 1.075$.</p></details>
+    <details class="qa"><summary>Using the lecture's machine (20% branches, 2-cycle penalty), what prediction accuracy is needed to keep the CPI at or below 1.04?</summary>
+      <p>Require $1 + 0.2 \times m \times 2 \le 1.04$, so $0.4m \le 0.04$ and $m \le 0.1$. The predictor must be at least 90% accurate.</p></details>
+    <details class="qa"><summary>Trace a 1-bit predictor that starts at N on the outcomes T T N T T N. How many mispredictions occur?</summary>
+      <p>Each prediction is the previous outcome: N, T, T, N, T, T. Comparing with T, T, N, T, T, N gives mispredictions at positions 1, 3, 4 and 6, so 4 of 6.</p></details>
+    <details class="qa"><summary>Trace the same sequence with the 2-bit predictor of Figure 2, starting in state 11.</summary>
+      <p>States: 11 (predict T, correct) to 11; 11 (T, correct) to 11; 11 (T, outcome N, wrong) to 10; 10 (T, correct) to 11; 11 (T, correct); 11 (T, outcome N, wrong) to 10. That is 2 mispredictions of 6, one per N, against 4 for the 1-bit predictor.</p></details>
+    <details class="qa"><summary>A loop branch is taken 9 times and then not taken, repeatedly. What is the steady-state accuracy of a 1-bit predictor and of a 2-bit counter?</summary>
+      <p>The 1-bit predictor mispredicts the exit and the first iteration of the next loop instance: 2 of every 10, so 80%. The 2-bit counter stays on the taken side and mispredicts only the exit: 1 of 10, so 90%.</p></details>
+    <details class="qa"><summary>Why does a 12-bit BHT give the same prediction for two different branches, and how does gshare change what decides the shared entry?</summary>
+      <p>The BHT is untagged and indexed by the low 12 PC bits, so any two branches whose addresses agree in those bits share a counter (aliasing). Gshare indexes with history XOR PC, so the entry depends on both the branch and the path that led to it. Two branches with the same history land in different entries unless their XORed bits collide.</p></details>
+    <details class="qa"><summary>What does a BTB provide that a BHT does not, and when is the BTB's target used as the next fetch address?</summary>
+      <p>The BTB stores a tag and a predicted target address, so in IF it can tell that the fetched instruction is a known branch and where it goes. The target is used when the BTB hits and the direction predictor says taken. Otherwise fetch continues at PC plus the instruction size.</p></details>
+    <details class="qa"><summary>In the Spectre example, why does the secret leak even though the misspeculated instructions are squashed, and why is the probe array spaced 4096 bytes apart?</summary>
+      <p>Squashing restores registers and memory but not the cache, so the line <code>public_array[secret*4096]</code> stays cached and a later timed read of it is fast. The 4096-byte spacing puts each of the 256 possible byte values in a different page and cache line, so exactly one probe hits and neighboring values do not interfere.</p></details>
+    <details class="qa"><summary>Name every hazard in: <code>MULTD F2, F4, F6</code>; <code>ADDD F8, F2, F10</code>; <code>SUBD F2, F12, F14</code>.</summary>
+      <p>RAW on F2 from MULTD to ADDD. WAR on F2 from ADDD to SUBD (SUBD must not overwrite F2 before ADDD reads it). WAW on F2 between MULTD and SUBD (the final value must come from SUBD). A scoreboard would stall SUBD at issue because of the WAW; Tomasulo renames F2 and lets all three proceed, with ADDD waiting only on MULTD's tag.</p></details>
+    <details class="qa"><summary>In the scoreboard example, explain why ADDD issues at cycle 13 and writes at cycle 22, although it finished executing at 16.</summary>
+      <p>The single Add unit was busy with SUBD until SUBD wrote at cycle 12, so ADDD (a structural hazard) issued at 13, read at 14 and completed at 16. It then had to wait to write F6 because DIVD had not yet read F6 (WAR). DIVD was itself waiting for F0 from MULTD, which wrote at 20; DIVD read at 21, and ADDD wrote at 22.</p></details>
+    <details class="qa"><summary>Redo the scoreboard timing for MULTD and DIVD if the multiplier took 6 cycles instead of 10 (everything else unchanged).</summary>
+      <p>MULTD still reads at 9, so it executes in cycles 10 to 15, completes at 15, and writes at 16. DIVD reads at 17 and executes 40 cycles (18 to 57), completing at 57 and writing at 58. ADDD's WAR wait ends when DIVD reads F6 at 17, so ADDD writes at 18 instead of 22.</p></details>
+    <details class="qa"><summary>In the Tomasulo example, why can ADDD write F6 at cycle 11 while DIVD, which reads F6, has not even started executing?</summary>
+      <p>DIVD copied F6's value M(A1) into its Vk field when it issued at cycle 5. It no longer needs register F6, so ADDD may overwrite F6 at once. The register result status pointed F6 at Add2 from cycle 6, so later readers of F6 would wait for ADDD's value.</p></details>
+    <details class="qa"><summary>What is carried on the CDB, and why is it called Tomasulo's Achilles heel?</summary>
+      <p>A result (64 bits in the lecture's machine) plus the tag of the unit that produced it (4 bits). Every station, store buffer and register compares its waiting tags against each broadcast, which needs many associative comparators, and a single bus completes only one result per cycle. Adding buses for more writebacks per cycle is expensive.</p></details>
+    <details class="qa"><summary>A top-down profile shows 55% Bad Speculation for a loop. Which level-2 categories would you look at, and what change would you try first?</summary>
+      <p>Bad Speculation splits into Branch Mispredicts and Machine Clears. If branch mispredicts dominate, find the data-dependent branch (for example a test on the sign of random data, as in Lab 1's relu) and replace it with a branch-free computation, or sort or restructure the data so that the branch becomes predictable.</p></details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+      <h4>Problem 1: One-bit and two-bit predictors on the same branch</h4>
+      <p>A branch produces the outcome sequence <code>T T N T T T T N T T N N</code> (T = taken, N = not taken). The 1-bit predictor starts predicting T. The 2-bit predictor follows the state machine of <a href="#direction">Figure 2</a> and starts in state 10 (weakly taken). Row 1 is filled in as an example.</p>
+      <ol type="a">
+        <li>Fill in the table.</li>
+        <li>How many mispredictions does each predictor make, and what is each one's accuracy over the 12 branches?</li>
+        <li>Name the outcomes where the 2-bit counter saved a misprediction and the outcome where it lost one that the 1-bit predictor avoided. What kind of change in the branch's behavior makes the 2-bit counter slower to adapt?</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>#</th><th>Outcome</th><th>1-bit prediction</th><th>1-bit wrong?</th><th>2-bit state before</th><th>2-bit prediction</th><th>2-bit wrong?</th><th>2-bit state after</th></tr>
+<tr><td>1</td><td>T</td><td>T</td><td>no</td><td>10</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>2</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>3</td><td>N</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>4</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>5</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>6</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>7</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>8</td><td>N</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>9</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>10</td><td>T</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>11</td><td>N</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>12</td><td>N</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> The 1-bit prediction is the previous outcome. The 2-bit prediction is T in states 11 and 10 and N in states 01 and 00. After an outcome, 11 goes to 10 on N and stays at 11 on T; 10 goes to 11 on T and to 00 on N; 00 goes to 01 on T.</p>
+        <div class="table-wrap"><table>
+          <tr><th>#</th><th>Outcome</th><th>1-bit prediction</th><th>1-bit wrong?</th><th>2-bit state before</th><th>2-bit prediction</th><th>2-bit wrong?</th><th>2-bit state after</th></tr>
+<tr><td>1</td><td>T</td><td>T</td><td>no</td><td>10</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>2</td><td>T</td><td>T</td><td>no</td><td>11</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>3</td><td>N</td><td>T</td><td>yes</td><td>11</td><td>T</td><td>yes</td><td>10</td></tr>
+<tr><td>4</td><td>T</td><td>N</td><td>yes</td><td>10</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>5</td><td>T</td><td>T</td><td>no</td><td>11</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>6</td><td>T</td><td>T</td><td>no</td><td>11</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>7</td><td>T</td><td>T</td><td>no</td><td>11</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>8</td><td>N</td><td>T</td><td>yes</td><td>11</td><td>T</td><td>yes</td><td>10</td></tr>
+<tr><td>9</td><td>T</td><td>N</td><td>yes</td><td>10</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>10</td><td>T</td><td>T</td><td>no</td><td>11</td><td>T</td><td>no</td><td>11</td></tr>
+<tr><td>11</td><td>N</td><td>T</td><td>yes</td><td>11</td><td>T</td><td>yes</td><td>10</td></tr>
+<tr><td>12</td><td>N</td><td>N</td><td>no</td><td>10</td><td>T</td><td>yes</td><td>00</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> The 1-bit predictor is wrong at branches 3, 4, 8, 9 and 11, so 5 mispredictions and 7/12 = 58.3% accuracy. The 2-bit predictor is wrong at branches 3, 8, 11 and 12, so 4 mispredictions and 8/12 = 66.7% accuracy.</p>
+        <p><strong>(c)</strong> The two isolated N outcomes (branches 3 and 8) cost the 1-bit predictor a second misprediction on the T that follows (branches 4 and 9), because the single N flipped its bit. The 2-bit counter only dropped from 11 to 10, still predicted T, and saved both. At the end the behavior changes for good: the branch becomes N, N. The 1-bit predictor flips at branch 11 and is right at branch 12, while the 2-bit counter is at 10 after branch 11 and still predicts T at branch 12, so it is wrong a second time. The hysteresis that protects against one-off surprises costs one extra misprediction when the branch really changes direction.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Reading the prediction from the state <em>after</em> the outcome. The row "2-bit state before" is the state that makes the prediction for that branch; the update happens after the outcome is known.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 2: BHT and gshare indexes, and aliasing</h4>
+      <p>A predictor uses a table of 256 two-bit counters, so the index is 8 bits. Instructions are 4 bytes, so the two lowest PC bits are always 0 and the index skips them. Branch A is a loop back-edge at PC <code>0x00401A34</code> that is almost always taken. Branch B is an error check at PC <code>0x00805E34</code> that is almost never taken. The history register (GHR) is 8 bits, a 1 means taken, and the newest outcome is the lowest bit.</p>
+      <ol type="a">
+        <li>For a <a href="#history">BHT</a> indexed by PC bits [9:2], give the index of A and of B in binary. What happens when A and B run alternately?</li>
+        <li>For gshare (index = GHR XOR PC bits [9:2]), branch A executes with GHR = <code>0110 1011</code>. Give its index. A is taken, and then B executes. Give the new GHR and B's index. Do A and B still share a counter?</li>
+        <li>Suppose instead A and B each executed with the same GHR, <code>0110 1011</code>. What are the two indexes? Does gshare guarantee that two branches never alias?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> The low 10 bits of both PCs are <code>10 0011 0100</code> (0xA34 and 0xE34 agree in bits [9:0]), so bits [9:2] are <code>1000 1101</code> = 0x8D for both. The table is untagged, so A and B share one counter. A pushes it toward taken and B pushes it toward not taken. With the pattern A, B, A, B the counter hovers between 11 and 10, so A is predicted correctly but B is predicted taken almost every time and is almost always wrong.</p>
+        <p><strong>(b)</strong> PC bits [9:2] = <code>1000 1101</code>. A's index is <code>0110 1011</code> XOR <code>1000 1101</code> = <code>1110 0110</code> = 0xE6. A is taken, so the GHR shifts left (<code>0110 1011</code> becomes <code>1101 0110</code>, the old top bit is dropped) and a 1 enters at the bottom, giving <code>1101 0111</code> = 0xD7. B's index is <code>1101 0111</code> XOR <code>1000 1101</code> = <code>0101 1010</code> = 0x5A. The indexes differ (0xE6 versus 0x5A), so A and B no longer share a counter, and B's counter learns that after "the loop branch was just taken" it is not taken.</p>
+        <p><strong>(c)</strong> Both indexes would be 0xE6, so the two branches collide. Because A and B have identical PC bits [9:2], XORing the same GHR into both gives the same result. Gshare separates two aliasing branches only when their histories differ; it does not guarantee unique entries. In part (b) the histories differ because B sees A's outcome in its newest bit.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Forgetting to shift the GHR before computing B's index. B runs <em>after</em> A resolves, so the register already contains A's outcome.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 3: A deeper pipeline with a better predictor</h4>
+      <p>Design A is a pipeline whose branches resolve with a 4-cycle misprediction penalty, a 1.00 ns clock period and a predictor that is 90% accurate. Design B deepens the pipeline: the penalty becomes 9 cycles and the clock period drops to 0.75 ns, and it adds a better predictor that is 93% accurate. Both have a base CPI of 1 and 20% of instructions are branches. See <a href="#branch-cost">the branch CPI formula</a>.</p>
+      <ol type="a">
+        <li>Compute the CPI of each design.</li>
+        <li>Compute the speedup of B over A. Show the method.</li>
+        <li>At B's 93% accuracy, what is the longest clock period for which B is still at least as fast as A? Separately, keeping B's 0.75 ns period, what is the lowest accuracy for which B still matches A?</li>
+        <li>B instead uses predict-not-taken, with 60% of branches taken. What is the speedup of B over A now? What does this say about deep pipelines?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $\text{CPI}_A = 1 + 0.20 \times 0.10 \times 4 = 1.08$. $\text{CPI}_B = 1 + 0.20 \times 0.07 \times 9 = 1.126$.</p>
+        <p><strong>(b)</strong> Time per instruction is CPI times the clock period: A takes $1.08 \times 1.00 = 1.08$ ns and B takes $1.126 \times 0.75 = 0.8445$ ns. Speedup $= 1.08 / 0.8445 \approx 1.28$.</p>
+        <p><strong>(c)</strong> B matches A when $1.126 \times T_B = 1.08$, so $T_B = 1.08/1.126 \approx 0.959$ ns: the clock period only has to shrink by about 4% to pay for the extra stalls. For the second question, B must reach $\text{CPI}_B = 1.08/0.75 = 1.44$, so $0.20 \times m \times 9 = 0.44$ and $m \approx 0.244$. The accuracy can fall to about 75.6% before B loses.</p>
+        <p><strong>(d)</strong> Predict-not-taken mispredicts every taken branch, so $m = 0.60$: $\text{CPI}_B = 1 + 0.20 \times 0.60 \times 9 = 2.08$ and the speedup is $1.08/(2.08 \times 0.75) \approx 0.69$. B is now about 31% slower than A. A deeper pipeline raises the penalty per misprediction, so it is worthwhile only if the predictor keeps the misprediction rate below the break-even value (24.4% here) and the faster clock outweighs the larger CPI.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Comparing only CPI (1.126 against 1.08) and concluding that B is worse. The Iron Law compares CPI times clock period, and the clock period shrank by 25%.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 4: What the fetch stage does with a BTB, and why returns need a RAS</h4>
+      <p>The fetch stage of <a href="#targets">Figure 5</a> has a direction predictor and a BTB that are read in parallel. Instructions are 4 bytes. The fetch PC is <code>0x2000</code>. If the BTB hits, its predicted target is <code>0x2400</code>. A taken branch that was fetched as not taken costs a 2-cycle flush when it resolves in X.</p>
+      <ol type="a">
+        <li>Fill in the next fetch address for each case.
+          <div class="table-wrap"><table>
+            <tr><th>Case</th><th>BTB</th><th>Direction predictor</th><th>Next fetch address</th></tr>
+            <tr><td>1</td><td>hit</td><td>taken</td><td></td></tr>
+            <tr><td>2</td><td>hit</td><td>not taken</td><td></td></tr>
+            <tr><td>3</td><td>miss (taken branch seen for the first time)</td><td>taken</td><td></td></tr>
+            <tr><td>4</td><td>miss (an add instruction)</td><td>not taken</td><td></td></tr>
+          </table></div>
+        </li>
+        <li>In case 3, is the prediction correct? What does it cost and what changes in the BTB afterward?</li>
+        <li>A 4096-entry BHT holds one 2-bit counter per entry. A 4096-entry BTB holds a 32-bit tag and a 32-bit target per entry. Compare their storage. What does the extra storage buy?</li>
+        <li>A function is called from site A three times in a row, then from site B once, and this repeats. Its return instruction is predicted by a BTB entry that holds the target of its previous execution. What is the steady-state accuracy? What is it with a return address stack?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <div class="table-wrap"><table>
+          <tr><th>Case</th><th>BTB</th><th>Direction predictor</th><th>Next fetch address</th></tr>
+          <tr><td>1</td><td>hit</td><td>taken</td><td>0x2400 (the BTB target)</td></tr>
+          <tr><td>2</td><td>hit</td><td>not taken</td><td>0x2004 (PC + 4)</td></tr>
+          <tr><td>3</td><td>miss</td><td>taken</td><td>0x2004 (no target is known)</td></tr>
+          <tr><td>4</td><td>miss</td><td>not taken</td><td>0x2004</td></tr>
+        </table></div>
+        <p><strong>(a)</strong> The BTB target is used only when the BTB hits <em>and</em> the direction predictor says taken (cases 1 and 2 differ only in the direction). On a BTB miss the hardware has no target, so it falls back to PC + 4 whatever the direction predictor says (cases 3 and 4).</p>
+        <p><strong>(b)</strong> No. The branch is taken, but fetch continued at 0x2004, so the two younger instructions in F/D and D/X are flushed when the branch resolves in X: a 2-cycle penalty. Afterward the branch is inserted into the BTB with its target, so the next execution can hit.</p>
+        <p><strong>(c)</strong> BHT: $4096 \times 2 = 8{,}192$ bits (8 Kbit). BTB: $4096 \times (32 + 32) = 262{,}144$ bits (256 Kbit), which is 32 times larger. The tag lets fetch tell that the instruction is a branch it has seen, and the target lets it redirect fetch in the same cycle, before decode, which a counter alone cannot do.</p>
+        <p><strong>(d)</strong> The returns go to A, A, A, B, A, A, A, B and so on. The BTB entry holds the previous target, so it is right when the target repeats and wrong when it changes: the second and third returns to A are correct, the first return to A (after B) and the return to B (after A) are wrong. That is 2 wrong in every 4, so 50% accuracy. A return address stack pushes the return address at each call and pops it at the return, so it is correct every time, 100%, whatever the call pattern.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Saying the BTB target is used whenever the direction predictor says taken. A taken prediction with a BTB miss still fetches PC + 4, because there is no address to jump to.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 5: Dependences, then scoreboard versus Tomasulo</h4>
+      <p>Consider this sequence on the floating-point machine of <a href="#scoreboard">the scoreboard example</a>: one multiplier (10 cycles), one divider (40 cycles), three adders (2 cycles each), one instruction issued per cycle, no forwarding.</p>
+<pre><code>I1:  MULTD F4,  F0,  F2
+I2:  ADDD  F6,  F4,  F8
+I3:  SUBD  F8,  F10, F12
+I4:  DIVD  F4,  F6,  F2
+I5:  ADDD  F10, F8,  F2</code></pre>
+      <ol type="a">
+        <li>List every RAW, WAR and WAW dependence as (producer or earlier instruction, later instruction, register).</li>
+        <li>On a scoreboard, which of these dependences make an instruction wait, at which step, and until when? Give the cycle in which I4 can issue and the cycle in which I3 can write its result.</li>
+        <li>With <a href="#tomasulo">Tomasulo's algorithm</a> (stations Add1 to Add3 and Mult1 and Mult2, with divides using a multiply station), fill in the reservation stations and the register result status as they are right after I5 issues. Assume no result has been broadcast yet.</li>
+        <li>Say which of the dependences in (a) still delay an instruction under Tomasulo, and why the others do not.</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>Station</th><th>Instruction</th><th>Op</th><th>Vj</th><th>Vk</th><th>Qj</th><th>Qk</th></tr>
+        <tr><td>Mult1</td><td>I1</td><td>MULTD</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>Add1</td><td>I2</td><td>ADDD</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>Add2</td><td>I3</td><td>SUBD</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>Mult2</td><td>I4</td><td>DIVD</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>Add3</td><td>I5</td><td>ADDD</td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <div class="table-wrap"><table>
+        <tr><th>Register</th><th>F4</th><th>F6</th><th>F8</th><th>F10</th></tr>
+        <tr><th>Pending writer</th><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Seven dependences:</p>
+        <ul>
+          <li>RAW: (I1, I2, F4), (I2, I4, F6), (I3, I5, F8).</li>
+          <li>WAR: (I2, I3, F8): I3 writes F8 which I2 reads. (I2, I4, F4): I4 writes F4 which I2 reads. (I3, I5, F10): I5 writes F10 which I3 reads.</li>
+          <li>WAW: (I1, I4, F4): both write F4.</li>
+        </ul>
+        <p>Note the non-adjacent pairs: I2 to I4 and I3 to I5 are RAW and WAR pairs that are not neighbors.</p>
+        <p><strong>(b)</strong> Following the scoreboard rules (WAW checked at issue, RAW at read operands, WAR at write result), the timeline is:</p>
+        <div class="table-wrap"><table>
+          <tr><th>Instruction</th><th class="num">Issue</th><th class="num">Read operands</th><th class="num">Exec complete</th><th class="num">Write result</th></tr>
+          <tr><td>I1 <code>MULTD F4</code></td><td class="num">1</td><td class="num">2</td><td class="num">12</td><td class="num">13</td></tr>
+          <tr><td>I2 <code>ADDD F6</code></td><td class="num">2</td><td class="num">14</td><td class="num">16</td><td class="num">17</td></tr>
+          <tr><td>I3 <code>SUBD F8</code></td><td class="num">3</td><td class="num">4</td><td class="num">6</td><td class="num">15</td></tr>
+          <tr><td>I4 <code>DIVD F4</code></td><td class="num">14</td><td class="num">18</td><td class="num">58</td><td class="num">59</td></tr>
+          <tr><td>I5 <code>ADDD F10</code></td><td class="num">15</td><td class="num">16</td><td class="num">18</td><td class="num">19</td></tr>
+        </table></div>
+        <p>The WAW pair (I1, I4) stalls I4 <strong>at issue</strong> until I1 writes F4 in cycle 13, so I4 issues in cycle 14 instead of 4, and I5 waits behind it because issue is in order. The WAR pair (I2, I3) holds I3 <strong>at write result</strong>: I3 finishes in cycle 6, but I2 does not read F8 until cycle 14 (it waits for F4 from I1), so I3 writes in cycle 15. The WAR pairs (I2, I4) and (I3, I5) cost nothing extra here: I2 reads F4 in cycle 14, long before I4 writes F4 in cycle 59, and I3 read F10 in cycle 4, long before I5 writes it. The RAW pairs make I2, I4 and I5 wait at read operands (they read in cycles 14, 18 and 16).</p>
+        <p><strong>(c)</strong> Sources are looked up in the register result status as each instruction issues, and the destination is updated after the sources are read.</p>
+        <div class="table-wrap"><table>
+          <tr><th>Station</th><th>Instruction</th><th>Op</th><th>Vj</th><th>Vk</th><th>Qj</th><th>Qk</th></tr>
+          <tr><td>Mult1</td><td>I1</td><td>MULTD</td><td>R(F0)</td><td>R(F2)</td><td></td><td></td></tr>
+          <tr><td>Add1</td><td>I2</td><td>ADDD</td><td></td><td>R(F8)</td><td>Mult1</td><td></td></tr>
+          <tr><td>Add2</td><td>I3</td><td>SUBD</td><td>R(F10)</td><td>R(F12)</td><td></td><td></td></tr>
+          <tr><td>Mult2</td><td>I4</td><td>DIVD</td><td></td><td>R(F2)</td><td>Add1</td><td></td></tr>
+          <tr><td>Add3</td><td>I5</td><td>ADDD</td><td></td><td>R(F2)</td><td>Add2</td><td></td></tr>
+        </table></div>
+        <div class="table-wrap"><table>
+          <tr><th>Register</th><th>F4</th><th>F6</th><th>F8</th><th>F10</th></tr>
+          <tr><th>Pending writer</th><td>Mult2</td><td>Add1</td><td>Add2</td><td>Add3</td></tr>
+        </table></div>
+        <p>F4 points at Mult2 (I4), not Mult1, because I4 was the latest instruction to name F4 as a destination. I2 took R(F8) as a value at issue, before I3 renamed F8.</p>
+        <p><strong>(d)</strong> Only the three RAW dependences remain, and they appear as the tags Qj = Mult1 (I2 waits for I1), Qj = Add1 (I4 waits for I2) and Qj = Add2 (I5 waits for I3). The WAR pairs vanish because each reader copied the old value (I2 holds R(F8), I3 holds R(F10)) or a tag at issue, so a later write to the register cannot hurt it. The WAW pair vanishes because the register result status points only at the latest writer (Mult2): when Mult1 broadcasts I1's result, Add1 captures it and the register file ignores it. I4 issues in cycle 4 rather than 14.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Looking only at adjacent instructions. The WAW on F4 is between I1 and I4, and the WAR on F4 is between I2 and I4. Scan every later instruction for each register that an instruction reads or writes.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 6: Why one common data bus limits a wide machine</h4>
+      <p>A Tomasulo machine issues up to 4 instructions per cycle in order and has plenty of reservation stations and adders. Eight independent <code>ADDD</code> instructions, with all operands already in registers, are issued: ADD1 to ADD4 in cycle 1 and ADD5 to ADD8 in cycle 2. As in <a href="#tomasulo">the Tomasulo example</a>, an instruction starts executing the cycle after it issues, an add takes 2 cycles, and the result can be broadcast in the cycle after execution finishes. The bus serves the oldest waiting result first, and each CDB carries one result per cycle.</p>
+      <ol type="a">
+        <li>Fill in the earliest cycle in which each result could be broadcast, and the actual broadcast cycle with one CDB and with two CDBs.</li>
+        <li>What is the most results per cycle a single CDB can sustain? What does that do to the throughput of a machine that issues 4 instructions per cycle?</li>
+        <li>Explain what happens to the reservation stations while results wait for the bus, and what that does to the issue stage.</li>
+        <li>Give one way to relieve the limit and one cost of it.</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>Instruction</th><th class="num">Issue cycle</th><th class="num">Earliest broadcast</th><th class="num">Broadcast, 1 CDB</th><th class="num">Broadcast, 2 CDBs</th></tr>
+<tr><td>ADD1</td><td>1</td><td>4</td><td>4</td><td>4</td></tr>
+<tr><td>ADD2</td><td>1</td><td></td><td></td><td></td></tr>
+<tr><td>ADD3</td><td>1</td><td></td><td></td><td></td></tr>
+<tr><td>ADD4</td><td>1</td><td></td><td></td><td></td></tr>
+<tr><td>ADD5</td><td>2</td><td></td><td></td><td></td></tr>
+<tr><td>ADD6</td><td>2</td><td></td><td></td><td></td></tr>
+<tr><td>ADD7</td><td>2</td><td></td><td></td><td></td></tr>
+<tr><td>ADD8</td><td>2</td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <div class="table-wrap"><table>
+          <tr><th>Instruction</th><th class="num">Issue cycle</th><th class="num">Earliest broadcast</th><th class="num">Broadcast, 1 CDB</th><th class="num">Broadcast, 2 CDBs</th></tr>
+<tr><td>ADD1</td><td>1</td><td>4</td><td>4</td><td>4</td></tr>
+<tr><td>ADD2</td><td>1</td><td>4</td><td>5</td><td>4</td></tr>
+<tr><td>ADD3</td><td>1</td><td>4</td><td>6</td><td>5</td></tr>
+<tr><td>ADD4</td><td>1</td><td>4</td><td>7</td><td>5</td></tr>
+<tr><td>ADD5</td><td>2</td><td>5</td><td>8</td><td>6</td></tr>
+<tr><td>ADD6</td><td>2</td><td>5</td><td>9</td><td>6</td></tr>
+<tr><td>ADD7</td><td>2</td><td>5</td><td>10</td><td>7</td></tr>
+<tr><td>ADD8</td><td>2</td><td>5</td><td>11</td><td>7</td></tr>
+        </table></div>
+        <p><strong>(a)</strong> An instruction issued in cycle $t$ executes in cycles $t+1$ and $t+2$ and could broadcast in cycle $t+3$: cycle 4 for ADD1 to ADD4 and cycle 5 for ADD5 to ADD8. With one CDB the eight results go out one per cycle in program order, cycles 4 to 11. With two CDBs they go out in pairs, cycles 4, 4, 5, 5, 6, 6, 7, 7. So the last result is out in cycle 11 with one CDB against cycle 7 with two.</p>
+        <p><strong>(b)</strong> One result per cycle. Even though 4 instructions can issue and execute every cycle, no more than 1 instruction per cycle can complete (for instructions that write a result), so the sustained throughput is at most 1 IPC and the other three issue slots are wasted in steady state.</p>
+        <p><strong>(c)</strong> A reservation station is freed only when its instruction broadcasts. Instructions that have finished executing but are waiting for the bus keep their stations (ADD8 holds its station from cycle 2 to cycle 11 instead of cycle 2 to 5). Stations fill, and once none is free of the right type the issue stage stalls (a structural hazard), so the queue behind them cannot enter.</p>
+        <p><strong>(d)</strong> Add a second CDB (and more, up to the issue width). The cost is that every reservation station, store buffer and register must now compare its waiting tags against every bus on every cycle, so the number of associative comparators and the wiring grow with the number of buses. This is why the lecture calls the CDB the Achilles heel of the design.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Saying that a wider issue stage always raises IPC. IPC is limited by the narrowest stage, and here that is the single result bus.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 7: Reading a top-down profile</h4>
+      <p>A loop over 8 million random indexes does <code>v = table[idx[i]]; if (v &gt; thresh) sum += v;</code>. The table is 256 MB and the values are random, so about half of the comparisons go each way. On a 4-wide core, <a href="#topdown">top-down analysis</a> reports:</p>
+      <div class="table-wrap"><table>
+        <tr><th>Level 1</th><th class="num">% of slots</th><th>Level 2</th></tr>
+        <tr><td>Frontend Bound</td><td class="num">6</td><td>Fetch latency 4, fetch bandwidth 2</td></tr>
+        <tr><td>Bad Speculation</td><td class="num">27</td><td>Branch mispredicts 26, machine clears 1</td></tr>
+        <tr><td>Retiring</td><td class="num">22</td><td></td></tr>
+        <tr><td>Backend Bound</td><td class="num">45</td><td>Core bound 9, memory bound 36 (of which external memory 28, L3 5, L2 1, L1 2)</td></tr>
+      </table></div>
+      <ol type="a">
+        <li>Which category does the method tell you to examine first, and how far down do you drill? What is the retired micro-op rate per cycle?</li>
+        <li>Propose one source change for each of the two largest problems and say which counters you would check afterward.</li>
+        <li>As an upper bound, how much faster could the loop run if the Bad Speculation slots disappeared and every other category kept its slot count? Compare with removing the memory-bound slots instead.</li>
+        <li>Why is that bound optimistic?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Start at the largest level-1 category, Backend Bound (45%), and descend only into it: its level-2 split is memory bound 36 and core bound 9, so memory bound dominates, and within it external memory (28%) is the leaf to attack. The loop retires 22% of its slots, so with 4 slots per cycle it retires $0.22 \times 4 = 0.88$ micro-ops per cycle, far below the peak of 4.</p>
+        <p><strong>(b)</strong> Memory: the random lookups into a 256 MB table have no locality, so a source change must create some, for example by sorting or bucketing the indexes so that nearby lookups touch the same part of the table, or by shrinking the table (smaller elements) so more of it fits in the cache. Check Memory Bound and its external-memory leaf. Branch: the comparison on random values cannot be predicted, so replace the branch with a branch-free computation (for example add <code>v</code> multiplied by the 0/1 result of the comparison, or a conditional move) and check Bad Speculation and branch mispredicts. This is the same fix as the <code>relu</code> case in <a href="labs.html#lab1">Lab 1</a>.</p>
+        <p><strong>(c)</strong> Time is proportional to the total number of slots. Removing the 27 Bad Speculation slots leaves 73 of every 100, a speedup of at most $100/73 \approx 1.37\times$. Removing the 36 memory-bound slots leaves 64, so at most $100/64 \approx 1.56\times$. The memory change has the larger ceiling, which agrees with the top-down order in part (a).</p>
+        <p><strong>(d)</strong> It assumes the freed slots simply disappear. In practice, removing one bottleneck exposes the next one: with the branch gone, more of the loop's time is limited by memory, and the percentages must be measured again.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Dividing by the wrong total. The percentages are shares of all slots, so removing a category shrinks the total: removing 27 slots out of 100 gives $100/73 \approx 1.37$, not 1.27 (adding the percentage) and not $100/27$ (comparing against the removed part).</p></div>
+      </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

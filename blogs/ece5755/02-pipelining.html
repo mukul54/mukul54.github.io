@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Processors and pipelining - ECE 5755 Notes</title>
+    <meta name="description" content="How a single-cycle processor executes instructions, how the five-stage pipeline raises throughput, and how structural, data and control hazards are handled with stalls, forwarding, scheduling and flushing.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 2 &middot; Lectures 3 and 4</div>
+    <h1>Processors and pipelining</h1>
+    <p class="lede">This chapter builds a processor from the ground up. It starts with a single-cycle datapath that executes one instruction per long clock cycle, then splits it into the classic five-stage pipeline, which overlaps instructions to raise throughput. Overlap creates hazards, and most of the chapter covers how real processors detect and resolve them: stalls, duplicated resources, forwarding, compiler scheduling and branch flushing. These mechanisms show up directly in the performance counters you measure in the labs.</p>
+    <div class="toc" id="toc"></div>
+
+    <!-- ============================================================ -->
+    <h2 id="single-cycle">A single-cycle processor</h2>
+
+    <p>Every instruction in the base sequential model of <a href="01-foundations.html#isa">Chapter 1</a> goes through the same logical steps: <strong>fetch</strong> the instruction at the program counter (PC), <strong>decode</strong> it, <strong>read its inputs</strong>, <strong>execute</strong> the operation, <strong>write the output</strong>, and compute the <strong>next PC</strong>. A <strong>single-cycle processor</strong> performs all of these steps for one instruction within one clock cycle. Its hardware, the <strong>datapath</strong>, is a chain of combinational logic between state elements (the PC, the register file and memory) that are updated at the clock edge. This section builds the datapath one step at a time for a simple load-store RISC ISA with 32-bit instructions. The field positions follow the MIPS format: opcode in bits 31-26, two source registers in bits 25-21 and 20-16, a destination in bits 15-11 for register-register instructions, and a 16-bit immediate in bits 15-0.</p>
+
+    <h3>Fetch</h3>
+    <p>The PC is sent to the instruction memory, in practice an instruction cache (I\$), and the instruction at that address is read into the instruction register: $IR \leftarrow Mem[PC]$. The PC is then advanced to the next sequential instruction, $PC \leftarrow PC + 4$, because every instruction is 4 bytes. Instruction caches and instruction prefetching make fetch fast. Fetch performance also depends on code density and on whether instruction sizes vary: fixed-size RISC instructions are easy to fetch, while variable-size CISC instructions are not.</p>
+
+    <h3>Decode and read inputs</h3>
+    <p>The control logic decodes the opcode to decide what kind of instruction this is: an ALU operation, a branch or a memory access. At the same time, the register file is read using the register fields of the instruction, and the immediate is sign-extended to 32 bits:</p>
+    $$A \leftarrow Regs[IR_{25..21}], \qquad B \leftarrow Regs[IR_{20..16}], \qquad Imm \leftarrow \text{SignExtend}(IR_{15..0})$$
+    <p>Because the register fields sit in the same bit positions in every instruction, the register file can be read in parallel with opcode decoding, before the hardware even knows whether the values will be needed. This is why a regular instruction format and a fixed instruction length make decode fast.</p>
+
+    <h3>Execute</h3>
+    <p>The ALU does one of three jobs, depending on the instruction class.</p>
+    <ul>
+        <li><strong>Memory reference</strong> (load or store): compute the effective address, $ALU_{output} \leftarrow A + Imm$. For <code>LW R10, 10(R3)</code>, the opcode field says "load word", Rs is R3, Rd is R10 and the immediate is 10, so the address is R3 + 10. A store then performs $Mem[ALU_{output}] \leftarrow B$.</li>
+        <li><strong>Branch or jump</strong> (BEQZ, BNEZ, J): compute the target, $ALU_{output} \leftarrow NPC + Imm$, where NPC is the already-incremented PC + 4, and evaluate the condition, $cond \leftarrow (A\ op\ 0)$, where <em>op</em> is a comparison with zero such as equal or not-equal. A jump (J) is unconditional.</li>
+        <li><strong>ALU operation</strong>: register-register, $ALU_{output} \leftarrow A\ op\ B$, or register-immediate, $ALU_{output} \leftarrow A\ op\ Imm$.</li>
+    </ul>
+    <p>In a load-store ISA <strong>no instruction needs both an effective-address calculation and an arithmetic operation on data</strong>. One ALU can therefore serve both purposes, and memory access can be a separate step after execute.</p>
+
+    <h3>Write back and next PC</h3>
+    <p>The result is written to the register file. A register-register ALU instruction writes $Regs[IR_{15..11}] \leftarrow ALU_{output}$. A register-immediate ALU instruction writes $Regs[IR_{20..16}] \leftarrow ALU_{output}$. A load writes the loaded memory data (LMD): $Regs[IR_{20..16}] \leftarrow LMD$. A multiplexer (mux) in front of the register file's write port selects between the ALU result and the loaded data. Finally, a mux in front of the PC chooses the next PC: PC + 4 normally, or the branch or jump target if the branch is taken.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 760 335" width="760" role="img" aria-label="Single-cycle datapath with PC, instruction cache, register file, ALU, data cache and write-back mux">
+        <defs>
+          <marker id="c2-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <!-- next-PC logic -->
+        <rect x="95" y="45" width="50" height="28" rx="4" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="120" y="64" text-anchor="middle" font-size="13" fill="#333">+4</text>
+        <rect x="390" y="45" width="84" height="28" rx="4" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="432" y="64" text-anchor="middle" font-size="12" fill="#333">PC+4+imm</text>
+        <rect x="12" y="140" width="14" height="50" rx="6" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <!-- PC and I$ -->
+        <rect x="40" y="135" width="36" height="60" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="58" y="170" text-anchor="middle" font-size="13" fill="#333">PC</text>
+        <rect x="95" y="125" width="70" height="80" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="130" y="162" text-anchor="middle" font-size="13" fill="#333">I-cache</text>
+        <text x="130" y="180" text-anchor="middle" font-size="12" fill="#333">(I$)</text>
+        <!-- register file -->
+        <rect x="215" y="115" width="100" height="100" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="265" y="160" text-anchor="middle" font-size="13" fill="#333">Register</text>
+        <text x="265" y="176" text-anchor="middle" font-size="13" fill="#333">file</text>
+        <text x="305" y="144" text-anchor="end" font-size="11" fill="#333">A</text>
+        <text x="305" y="194" text-anchor="end" font-size="11" fill="#333">B</text>
+        <rect x="215" y="238" width="60" height="24" rx="3" fill="#f2f2f2" stroke="#555" stroke-width="1.2"/>
+        <text x="245" y="254" text-anchor="middle" font-size="11" fill="#333">sign-ext</text>
+        <!-- B/imm mux and ALU -->
+        <rect x="360" y="172" width="14" height="60" rx="6" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <polygon points="400,115 450,140 450,200 400,225 400,182 412,170 400,158" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="432" y="174" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <!-- D$ and WB mux -->
+        <rect x="500" y="135" width="80" height="90" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="540" y="175" text-anchor="middle" font-size="13" fill="#333">D-cache</text>
+        <text x="540" y="192" text-anchor="middle" font-size="12" fill="#333">(D$)</text>
+        <rect x="620" y="150" width="14" height="60" rx="6" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <!-- control -->
+        <rect x="215" y="284" width="425" height="20" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="427" y="298" text-anchor="middle" font-size="12" fill="#333">control (decoded from the instruction)</text>
+        <!-- wires -->
+        <g fill="none" stroke="#555" stroke-width="1.5">
+          <line x1="26" y1="165" x2="38" y2="165" marker-end="url(#c2-arrow)"/>
+          <line x1="76" y1="165" x2="93" y2="165" marker-end="url(#c2-arrow)"/>
+          <path d="M58,135 L58,59 L93,59" marker-end="url(#c2-arrow)"/>
+          <line x1="145" y1="59" x2="388" y2="59" marker-end="url(#c2-arrow)"/>
+          <path d="M165,59 L165,32 L23,32 L23,138" marker-end="url(#c2-arrow)"/>
+          <path d="M474,59 L488,59 L488,18 L16,18 L16,138" marker-end="url(#c2-arrow)"/>
+          <line x1="165" y1="165" x2="190" y2="165"/>
+          <line x1="190" y1="165" x2="190" y2="294"/>
+          <line x1="190" y1="165" x2="213" y2="165" marker-end="url(#c2-arrow)"/>
+          <line x1="190" y1="250" x2="213" y2="250" marker-end="url(#c2-arrow)"/>
+          <line x1="190" y1="294" x2="213" y2="294" marker-end="url(#c2-arrow)"/>
+          <line x1="315" y1="140" x2="398" y2="140" marker-end="url(#c2-arrow)"/>
+          <line x1="315" y1="190" x2="358" y2="190" marker-end="url(#c2-arrow)"/>
+          <path d="M275,250 L333,250 A7,7 0 0 1 347,250 L367,250 L367,234" marker-end="url(#c2-arrow)"/>
+          <path d="M340,190 L340,270 L540,270 L540,227" marker-end="url(#c2-arrow)"/>
+          <line x1="374" y1="205" x2="398" y2="205" marker-end="url(#c2-arrow)"/>
+          <line x1="450" y1="170" x2="498" y2="170" marker-end="url(#c2-arrow)"/>
+          <path d="M470,170 L470,122 L605,122 L605,162 L618,162" marker-end="url(#c2-arrow)"/>
+          <line x1="580" y1="195" x2="618" y2="195" marker-end="url(#c2-arrow)"/>
+          <path d="M634,180 L655,180 L655,104 L265,104 L265,113" marker-end="url(#c2-arrow)"/>
+        </g>
+        <g font-size="11" fill="#333">
+          <text x="168" y="157">instr</text>
+          <text x="282" y="245">imm</text>
+          <text x="545" y="265">store data</text>
+          <text x="476" y="186">addr</text>
+          <text x="520" y="117">ALU result</text>
+          <text x="470" y="99">write data</text>
+          <text x="200" y="27">PC + 4</text>
+          <text x="300" y="13">branch target</text>
+          <text x="30" y="215">next-PC mux</text>
+          <text x="30" y="229">(select: branch taken?)</text>
+        </g>
+        <g font-size="12" font-weight="bold" fill="#333" text-anchor="middle">
+          <text x="110" y="325">Fetch</text><text x="265" y="325">Decode / read</text>
+          <text x="425" y="325">Execute</text><text x="540" y="325">Memory</text><text x="640" y="325">Write back</text>
+        </g>
+      </svg>
+      <figcaption>Figure 1. Single-cycle datapath. One instruction flows left to right through fetch, decode and register read, the ALU, the data cache and the write-back mux within a single clock cycle. The next-PC mux picks PC + 4 or the branch target, based on the ALU's branch comparison.</figcaption>
+    </figure>
+
+    <!-- ============================================================ -->
+    <h2 id="single-cycle-performance">Single-cycle performance</h2>
+
+    <p>Applying the Iron Law from <a href="01-foundations.html#iron-law">Chapter 1</a> to the single-cycle processor gives</p>
+    $$\text{Execution time} = \#\text{ instructions} \times CPI \times \text{clock period}$$
+    <p>The instruction count depends on the program, the compiler and the ISA. CPI is exactly 1, the best possible, since every instruction completes in one cycle. The weakness is the clock period. One clock period must cover the entire path of the slowest instruction, from the PC register through fetch, decode, register read, the ALU, memory and write back, plus the flip-flop overheads. Every instruction pays for that worst case.</p>
+
+    <div class="box example"><span class="box-title">Worked example: the clock period of a single-cycle processor</span>
+        <p>Each instruction's signal propagation time is $T_{FF} + T_{comb} + T_{setup}$. $T_{FF}$ is the clock-to-output delay of the launching flip-flop, $T_{comb}$ is the delay through the combinational logic that instruction uses, and $T_{setup}$ is the setup time of the capturing flip-flop.</p>
+        <div class="table-wrap"><table>
+            <tr><th>Instruction</th><th class="num">Frequency</th><th class="num">Propagation time</th></tr>
+            <tr><td>ADD</td><td class="num">50%</td><td class="num">1.1 ns</td></tr>
+            <tr><td>OR</td><td class="num">20%</td><td class="num">1 ns</td></tr>
+            <tr><td>ANDI</td><td class="num">15%</td><td class="num">1 ns</td></tr>
+            <tr><td>LD</td><td class="num">5%</td><td class="num">3 ns</td></tr>
+            <tr><td>ST</td><td class="num">5%</td><td class="num">3 ns</td></tr>
+            <tr><td>BEQ</td><td class="num">5%</td><td class="num">2 ns</td></tr>
+        </table></div>
+        <p><strong>Question:</strong> what is the clock period of this single-cycle processor?</p>
+        <p><strong>Answer: 3 ns.</strong> A single-cycle processor has one fixed clock, so the period must fit the slowest instruction (LD and ST at 3 ns), however rare. It is tempting to compute a frequency-weighted average, $0.5(1.1) + 0.2(1) + 0.15(1) + 0.05(3) + 0.05(3) + 0.05(2) = 1.3$ ns, but that number is not the clock period. It does show the waste: 85% of the instructions need about 1 ns yet each gets 3 ns. At CPI = 1, every instruction takes 3 ns, about 333 million instructions per second.</p>
+    </div>
+
+    <p>The gap between the 1.3 ns average need and the 3 ns clock is the motivation for pipelining: break the long path into short stages and keep all of them busy at once.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="pipelining">The idea of pipelining</h2>
+
+    <p>Laundry is the standard analogy. Each load goes through three steps, each taking one hour: wash, dry and fold. Done strictly one load at a time, a load takes 3 hours from start to finish (its <strong>latency</strong>), and the <strong>throughput</strong> is one load every 3 hours, about 0.33 loads per hour. The washer sits idle while the dryer runs, and so on.</p>
+    <p>A pipelined laundry starts the next load's wash as soon as the previous load moves to the dryer. After a short fill-up period, all three machines are busy every hour, and one load finishes every hour.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 300" width="720" role="img" aria-label="Laundry timeline comparing sequential and pipelined loads">
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="157" y="20">hour 1</text><text x="252" y="20">hour 2</text><text x="347" y="20">hour 3</text>
+          <text x="442" y="20">hour 4</text><text x="537" y="20">hour 5</text><text x="632" y="20">hour 6</text>
+        </g>
+        <g stroke="#ddd" stroke-width="1">
+          <line x1="110" y1="26" x2="110" y2="290"/><line x1="205" y1="26" x2="205" y2="290"/><line x1="300" y1="26" x2="300" y2="290"/>
+          <line x1="395" y1="26" x2="395" y2="290"/><line x1="490" y1="26" x2="490" y2="290"/><line x1="585" y1="26" x2="585" y2="290"/><line x1="680" y1="26" x2="680" y2="290"/>
+        </g>
+        <text x="10" y="44" font-size="13" font-weight="bold" fill="#333">Sequential</text>
+        <text x="10" y="70" font-size="12" fill="#333">Load 1</text>
+        <text x="10" y="100" font-size="12" fill="#333">Load 2</text>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="112" y="55" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="157" y="72">Wash</text>
+          <rect x="207" y="55" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="252" y="72">Dry</text>
+          <rect x="302" y="55" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="347" y="72">Fold</text>
+          <rect x="397" y="85" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="442" y="102">Wash</text>
+          <rect x="492" y="85" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="537" y="102">Dry</text>
+          <rect x="587" y="85" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="632" y="102">Fold</text>
+        </g>
+        <line x1="10" y1="128" x2="680" y2="128" stroke="#bbb" stroke-width="1"/>
+        <text x="10" y="150" font-size="13" font-weight="bold" fill="#333">Pipelined</text>
+        <text x="10" y="176" font-size="12" fill="#333">Load 1</text>
+        <text x="10" y="206" font-size="12" fill="#333">Load 2</text>
+        <text x="10" y="236" font-size="12" fill="#333">Load 3</text>
+        <text x="10" y="266" font-size="12" fill="#333">Load 4</text>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="112" y="161" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="157" y="178">Wash</text>
+          <rect x="207" y="161" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="252" y="178">Dry</text>
+          <rect x="302" y="161" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="347" y="178">Fold</text>
+          <rect x="207" y="191" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="252" y="208">Wash</text>
+          <rect x="302" y="191" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="347" y="208">Dry</text>
+          <rect x="397" y="191" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="442" y="208">Fold</text>
+          <rect x="302" y="221" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="347" y="238">Wash</text>
+          <rect x="397" y="221" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="442" y="238">Dry</text>
+          <rect x="492" y="221" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="537" y="238">Fold</text>
+          <rect x="397" y="251" width="91" height="24" fill="#e8eef9" stroke="#2a5db0"/><text x="442" y="268">Wash</text>
+          <rect x="492" y="251" width="91" height="24" fill="#fbf1de" stroke="#c08a2c"/><text x="537" y="268">Dry</text>
+          <rect x="587" y="251" width="91" height="24" fill="#edf4e6" stroke="#5c8a3a"/><text x="632" y="268">Fold</text>
+        </g>
+      </svg>
+      <figcaption>Figure 2. Sequential laundry finishes 2 loads in 6 hours; pipelined laundry finishes 4. Each load still takes 3 hours, but once the pipeline is full a load completes every hour.</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+        <tr><th></th><th class="num">Latency per load</th><th class="num">Throughput</th></tr>
+        <tr><td>Sequential (single cycle)</td><td class="num">3 hours</td><td class="num">0.33 loads/hour</td></tr>
+        <tr><td>Pipelined</td><td class="num">3 hours</td><td class="num">1 load/hour</td></tr>
+    </table></div>
+
+    <div class="box key"><span class="box-title">Key idea</span>
+        <p>Pipelining does not make any single task faster. It raises throughput by overlapping tasks that are in different stages. With $k$ balanced stages, steady-state throughput improves by up to $k$ times.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="five-stage">The five-stage pipeline</h2>
+
+    <p>To pipeline the processor, the single-cycle datapath is cut into five stages by inserting <strong>pipeline registers</strong> (also called pipeline latches) between them. Each register is named after the two stages it separates.</p>
+    <ol>
+        <li><strong>Fetch (F)</strong>: read the instruction from the I\$ and compute PC + 4.</li>
+        <li><strong>Decode (D)</strong>: decode the instruction and read the register file.</li>
+        <li><strong>Execute (X)</strong>: perform the ALU operation, compute an effective address, or compute a branch target and evaluate the branch condition.</li>
+        <li><strong>Memory (M)</strong>: access the data cache for loads and stores.</li>
+        <li><strong>Write back (W)</strong>: write the result into the register file.</li>
+    </ol>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 760 290" width="760" role="img" aria-label="Five-stage pipeline with F/D, D/X, X/M and M/W pipeline registers">
+        <defs>
+          <marker id="c2-arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="13" font-weight="bold" fill="#333" text-anchor="middle">
+          <text x="85" y="22">Fetch (F)</text><text x="235" y="22">Decode (D)</text><text x="395" y="22">Execute (X)</text>
+          <text x="550" y="22">Memory (M)</text><text x="695" y="22">Write back (W)</text>
+        </g>
+        <!-- PC and I$ -->
+        <rect x="18" y="110" width="32" height="60" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="34" y="144" text-anchor="middle" font-size="12" fill="#333">PC</text>
+        <rect x="70" y="100" width="60" height="80" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="100" y="144" text-anchor="middle" font-size="13" fill="#333">I$</text>
+        <rect x="70" y="45" width="44" height="26" rx="4" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="92" y="63" text-anchor="middle" font-size="12" fill="#333">+4</text>
+        <!-- F/D -->
+        <rect x="150" y="40" width="26" height="200" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <g font-size="11" fill="#333" text-anchor="middle"><text x="163" y="64">PC</text><text x="163" y="224">IR</text></g>
+        <text x="163" y="258" text-anchor="middle" font-size="12" font-weight="bold" fill="#b5523b">F/D</text>
+        <!-- RF -->
+        <rect x="195" y="95" width="80" height="90" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="235" y="136" text-anchor="middle" font-size="12" fill="#333">Register</text>
+        <text x="235" y="152" text-anchor="middle" font-size="12" fill="#333">file</text>
+        <!-- D/X -->
+        <rect x="300" y="40" width="26" height="200" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <g font-size="11" fill="#333" text-anchor="middle"><text x="313" y="64">PC</text><text x="313" y="120">A</text><text x="313" y="170">B</text><text x="313" y="224">IR</text></g>
+        <text x="313" y="258" text-anchor="middle" font-size="12" font-weight="bold" fill="#b5523b">D/X</text>
+        <!-- ALU -->
+        <polygon points="370,95 420,120 420,170 370,195 370,155 382,145 370,135" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="402" y="149" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="360" y="45" width="70" height="26" rx="4" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="395" y="63" text-anchor="middle" font-size="11" fill="#333">branch tgt</text>
+        <!-- X/M -->
+        <rect x="455" y="40" width="26" height="200" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <g font-size="11" fill="#333" text-anchor="middle"><text x="468" y="149">O</text><text x="468" y="190">B</text><text x="468" y="224">IR</text></g>
+        <text x="468" y="258" text-anchor="middle" font-size="12" font-weight="bold" fill="#b5523b">X/M</text>
+        <!-- D$ -->
+        <rect x="510" y="105" width="80" height="85" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="550" y="152" text-anchor="middle" font-size="13" fill="#333">D$</text>
+        <!-- M/W -->
+        <rect x="615" y="40" width="26" height="200" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <g font-size="11" fill="#333" text-anchor="middle"><text x="628" y="124">O</text><text x="628" y="168">D</text><text x="628" y="224">IR</text></g>
+        <text x="628" y="258" text-anchor="middle" font-size="12" font-weight="bold" fill="#b5523b">M/W</text>
+        <!-- WB mux -->
+        <rect x="672" y="115" width="14" height="60" rx="6" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <!-- wires -->
+        <g fill="none" stroke="#555" stroke-width="1.5">
+          <line x1="50" y1="140" x2="68" y2="140" marker-end="url(#c2-arrow2)"/>
+          <path d="M40,110 L40,58 L68,58" marker-end="url(#c2-arrow2)"/>
+          <line x1="114" y1="58" x2="148" y2="58" marker-end="url(#c2-arrow2)"/>
+          <line x1="130" y1="140" x2="148" y2="140" marker-end="url(#c2-arrow2)"/>
+          <line x1="176" y1="140" x2="193" y2="140" marker-end="url(#c2-arrow2)"/>
+          <line x1="176" y1="58" x2="298" y2="58" marker-end="url(#c2-arrow2)"/>
+          <line x1="176" y1="220" x2="298" y2="220" marker-end="url(#c2-arrow2)"/>
+          <line x1="275" y1="116" x2="298" y2="116" marker-end="url(#c2-arrow2)"/>
+          <line x1="275" y1="166" x2="298" y2="166" marker-end="url(#c2-arrow2)"/>
+          <line x1="326" y1="58" x2="358" y2="58" marker-end="url(#c2-arrow2)"/>
+          <line x1="326" y1="116" x2="368" y2="116" marker-end="url(#c2-arrow2)"/>
+          <line x1="326" y1="166" x2="368" y2="166" marker-end="url(#c2-arrow2)"/>
+          <path d="M345,166 L345,186 L453,186" marker-end="url(#c2-arrow2)"/>
+          <line x1="326" y1="220" x2="453" y2="220" marker-end="url(#c2-arrow2)"/>
+          <line x1="420" y1="145" x2="453" y2="145" marker-end="url(#c2-arrow2)"/>
+          <line x1="481" y1="145" x2="508" y2="145" marker-end="url(#c2-arrow2)"/>
+          <line x1="481" y1="186" x2="508" y2="186" marker-end="url(#c2-arrow2)"/>
+          <path d="M495,145 L495,120 L613,120" marker-end="url(#c2-arrow2)"/>
+          <line x1="590" y1="164" x2="613" y2="164" marker-end="url(#c2-arrow2)"/>
+          <line x1="481" y1="220" x2="613" y2="220" marker-end="url(#c2-arrow2)"/>
+          <line x1="641" y1="125" x2="670" y2="125" marker-end="url(#c2-arrow2)"/>
+          <line x1="641" y1="164" x2="670" y2="164" marker-end="url(#c2-arrow2)"/>
+          <path d="M686,145 L720,145 L720,82 L235,82 L235,93" marker-end="url(#c2-arrow2)"/>
+          <path d="M641,220 L705,220 L705,275 L255,275 L255,187" marker-end="url(#c2-arrow2)"/>
+        </g>
+        <text x="500" y="78" font-size="11" fill="#333">result to write</text>
+        <text x="420" y="270" font-size="11" fill="#333">destination register number (from the IR in M/W)</text>
+      </svg>
+      <figcaption>Figure 3. The five-stage pipeline. The red bars are pipeline registers; each carries the values (PC, IR, A, B, O, D) that later stages of the same instruction need. The write-back value and its destination register both come from the M/W register.</figcaption>
+    </figure>
+
+    <p>The pipeline registers hold temporary values: the PC, the instruction itself (IR), the register operands (A and B), the ALU output (O) and the loaded data (D). These values are <strong>re-latched in every stage</strong> because up to five different instructions are in the pipeline at once, each with its own PC and operands, and each stage must work on its own instruction's values. Control is pipelined the same way: the instruction travels down the pipeline in the IR field of each register, and each stage derives the control signals it needs from its own copy. This is why the destination register for write back comes from the IR in the M/W register, not from the instruction currently being decoded.</p>
+
+    <h3>Terminology</h3>
+    <ul>
+        <li><strong>Scalar pipeline</strong>: at most one instruction per stage per cycle. A <em>superscalar</em> pipeline handles several per cycle (<a href="03-ilp.html">Chapter 3</a>).</li>
+        <li><strong>In-order pipeline</strong>: instructions pass through the execute stage in program order. An <em>out-of-order</em> pipeline relaxes this (<a href="03-ilp.html">Chapter 3</a>).</li>
+        <li><strong>Pipeline depth</strong>: the number of stages. Five is not special. The long-term trend has been toward deeper pipelines, which allow a shorter clock period.</li>
+    </ul>
+
+    <h3>Following instructions through the pipeline</h3>
+    <p>Consider three independent instructions: <code>add $3,$2,$1</code>, <code>lw $4,0($5)</code> and <code>sw $6,4($7)</code>. In cycle 1, <code>add</code> is fetched. In cycle 2, <code>lw</code> is fetched while <code>add</code> reads its registers. In cycle 3, <code>sw</code> is fetched, <code>lw</code> is decoded and <code>add</code> executes. In cycle 5, <code>add</code> writes <code>$3</code> into the register file while <code>lw</code> accesses the data cache and <code>sw</code> executes. The <strong>pipeline diagram</strong> is a compact way to write this down.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 205" width="720" role="img" aria-label="Pipeline diagram for add, lw and sw over nine cycles">
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="210" y="24">1</text><text x="266" y="24">2</text><text x="322" y="24">3</text><text x="378" y="24">4</text><text x="434" y="24">5</text>
+          <text x="490" y="24">6</text><text x="546" y="24">7</text><text x="602" y="24">8</text><text x="658" y="24">9</text>
+        </g>
+        <text x="434" y="10" text-anchor="middle" font-size="11" fill="#333">cycle</text>
+        <g stroke="#ccc" fill="none" stroke-width="1">
+          <rect x="182" y="32" width="504" height="120"/>
+          <line x1="238" y1="32" x2="238" y2="152"/><line x1="294" y1="32" x2="294" y2="152"/><line x1="350" y1="32" x2="350" y2="152"/>
+          <line x1="406" y1="32" x2="406" y2="152"/><line x1="462" y1="32" x2="462" y2="152"/><line x1="518" y1="32" x2="518" y2="152"/>
+          <line x1="574" y1="32" x2="574" y2="152"/><line x1="630" y1="32" x2="630" y2="152"/>
+          <line x1="182" y1="72" x2="686" y2="72"/><line x1="182" y1="112" x2="686" y2="112"/>
+        </g>
+        <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#333">
+          <text x="20" y="57">add $3,$2,$1</text><text x="20" y="97">lw  $4,0($5)</text><text x="20" y="137">sw  $6,4($7)</text>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="184" y="35" width="52" height="34" fill="#f2f2f2"/><text x="210" y="57">F</text>
+          <rect x="240" y="35" width="52" height="34" fill="#e8eef9"/><text x="266" y="57">D</text>
+          <rect x="296" y="35" width="52" height="34" fill="#f8e5e0"/><text x="322" y="57">X</text>
+          <rect x="352" y="35" width="52" height="34" fill="#edf4e6"/><text x="378" y="57">M</text>
+          <rect x="408" y="35" width="52" height="34" fill="#f1eaf6"/><text x="434" y="57">W</text>
+          <rect x="240" y="75" width="52" height="34" fill="#f2f2f2"/><text x="266" y="97">F</text>
+          <rect x="296" y="75" width="52" height="34" fill="#e8eef9"/><text x="322" y="97">D</text>
+          <rect x="352" y="75" width="52" height="34" fill="#f8e5e0" stroke="#b5523b" stroke-width="2"/><text x="378" y="97" font-weight="bold">X</text>
+          <rect x="408" y="75" width="52" height="34" fill="#edf4e6"/><text x="434" y="97">M</text>
+          <rect x="464" y="75" width="52" height="34" fill="#f1eaf6"/><text x="490" y="97">W</text>
+          <rect x="296" y="115" width="52" height="34" fill="#f2f2f2"/><text x="322" y="137">F</text>
+          <rect x="352" y="115" width="52" height="34" fill="#e8eef9"/><text x="378" y="137">D</text>
+          <rect x="408" y="115" width="52" height="34" fill="#f8e5e0"/><text x="434" y="137">X</text>
+          <rect x="464" y="115" width="52" height="34" fill="#edf4e6"/><text x="490" y="137">M</text>
+          <rect x="520" y="115" width="52" height="34" fill="#f1eaf6"/><text x="546" y="137">W</text>
+        </g>
+        <text x="20" y="176" font-size="12" fill="#333">Program order runs top to bottom (older to newer).</text><text x="20" y="194" font-size="12" fill="#333">Outlined X: lw finishes execute and writes the X/M register at the end of cycle 4.</text>
+      </svg>
+      <figcaption>Figure 4. Pipeline diagram. Each row is an instruction and each column a cycle; a letter means the instruction occupies that stage during that cycle, and its results are latched at the end of the cycle.</figcaption>
+    </figure>
+
+    <p>Three instructions finish in 7 cycles. In general, $N$ instructions on a $k$-stage pipeline with no stalls take $k + (N - 1)$ cycles: $k$ cycles for the first instruction to fill the pipeline, then one more per instruction. As $N$ grows, the average approaches one cycle per instruction.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="pipeline-performance">Pipeline performance</h2>
+
+    <div class="box example"><span class="box-title">Worked example: single-cycle versus five-stage pipeline</span>
+        <p><strong>Single-cycle:</strong> clock period 50 ns, CPI = 1, so performance is 50 ns per instruction.</p>
+        <p><strong>Ideal five-stage pipeline:</strong> the 50 ns of logic is split evenly, so the clock period is $50/5 = 10$ ns. Each instruction now takes 5 cycles, but one instruction completes every cycle, so CPI = 1. Performance is $1 \times 10 = 10$ ns per instruction, a 5x improvement. Pipelining improves the clock-period term of the Iron Law.</p>
+        <p><strong>Realistic five-stage pipeline:</strong> the clock period is about 12 ns, roughly $50/5$ plus overheads, and CPI is 1.5 on average. Performance is $1.5 \times 12 = 18$ ns per instruction. The speedup is $50/18 \approx 2.8$x instead of 5x.</p>
+    </div>
+
+    <p>Two kinds of loss separate the realistic case from the ideal one. The clock period grows because pipeline registers add delay to every stage, because forwarding logic (described later) adds delay, and because the stages cannot be balanced perfectly: the clock must accommodate the slowest stage. CPI grows above 1 because of <strong>stalls</strong>.</p>
+
+    <h3>CPI of a pipelined processor</h3>
+    <p>For a scalar in-order pipeline, CPI is 1 plus stall penalties. Pipelining does not always flow smoothly. A <strong>hazard</strong> is a condition that threatens correct pipeline flow, and the simplest response is a <strong>stall</strong>, a deliberate delay that restores correct flow. Each kind of stall contributes its frequency times its cost:</p>
+    $$CPI = 1 + \text{stall}_{freq_1} \times \text{stall}_{cycles_1} + \text{stall}_{freq_2} \times \text{stall}_{cycles_2} + \dots$$
+    <p>Here $\text{stall}_{freq_i}$ is the fraction of instructions that suffer stall type $i$, and $\text{stall}_{cycles_i}$ is the number of cycles lost each time. The usual principle applies: make the common case fast. A long penalty is acceptable if it happens rarely. An event that occurs for 1% of instructions and costs 10 cycles adds only $0.01 \times 10 = 0.1$, giving $CPI = 1 + 0.01 \times 10 = 1.1$. Stalls also limit how deep a pipeline should be. More stages shorten the clock, but they add register overhead and make each stall cost more cycles, so there is an optimal depth.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="hazards">Hazards and stalls</h2>
+
+    <p>A <strong>hazard</strong> is a situation that prevents the next instruction from executing in its designated clock cycle. There are three kinds:</p>
+    <ul>
+        <li><strong>Structural hazards</strong>: two instructions need the same hardware resource in the same cycle.</li>
+        <li><strong>Data hazards</strong>: an instruction depends on the result of an earlier instruction, and the overlap of the pipeline would expose that dependence, for example by reading a register before the earlier instruction has written it.</li>
+        <li><strong>Control hazards</strong>: the pipeline must fetch instructions after a branch or jump before it knows which instruction comes next.</li>
+    </ul>
+    <p>The universal fix is to <strong>stall</strong>. The pipeline stops some instructions and makes them wait for older instructions to complete. The implementation is simple: "freeze" the stalled stages by de-asserting the write-enable signals of their pipeline registers, so they keep their current contents, and insert a <strong>bubble</strong> (a no-operation) into the next stage so that nothing incorrect proceeds down the pipeline. A stall must also propagate <em>upstream</em>. If an instruction in decode is held, the instruction behind it in fetch must be held too, and the PC must not advance. Otherwise the younger instruction would overwrite the stalled one's pipeline register and be lost.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="structural">Structural hazards</h2>
+
+    <p>Structural hazards arise in two ways: a resource is needed more than once in the same cycle (a memory or an ALU), or a resource is not fully pipelined, so a second operation cannot start until the first finishes (for example a floating-point divider).</p>
+
+    <p>Suppose the pipeline had a single memory for both instructions and data. In cycle 4, a load in the memory stage needs the memory to read data, while the instruction three behind it needs the same memory to be fetched:</p>
+
+    <div class="table-wrap"><table>
+        <caption>A shared instruction and data memory: lw's MEM and the fourth instruction's IF collide in cycle 4.</caption>
+        <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th></tr>
+        <tr><td><code>lw R10, 10(R1)</code></td><td>IF</td><td>ID</td><td>EX</td><td><strong>MEM</strong></td></tr>
+        <tr><td><code>sub R11, R2, R3</code></td><td></td><td>IF</td><td>ID</td><td>EX</td></tr>
+        <tr><td><code>add R12, R4, R5</code></td><td></td><td></td><td>IF</td><td>ID</td></tr>
+        <tr><td><code>add R13, R6, R7</code></td><td></td><td></td><td></td><td><strong>IF</strong></td></tr>
+    </table></div>
+
+    <h3>Solution 1: stall</h3>
+    <p>Delay the fetch by one cycle. This is cheap and simple, but it increases CPI. High-performance processors use stalls only for rare events.</p>
+    <div class="table-wrap"><table>
+        <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th></tr>
+        <tr><td><code>lw R10, 10(R1)</code></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td><td></td><td></td></tr>
+        <tr><td><code>sub R11, R2, R3</code></td><td></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td><td></td></tr>
+        <tr><td><code>add R12, R4, R5</code></td><td></td><td></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td></tr>
+        <tr><td><code>add R13, R6, R7</code></td><td></td><td></td><td></td><td><em>stall</em></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td></tr>
+    </table></div>
+
+    <h3>Solution 2: duplicate the resource</h3>
+    <p>Give the pipeline separate instruction and data caches, so the load's memory access and the fourth instruction's fetch proceed in the same cycle without a stall. Duplication lowers CPI but costs area and can lengthen the cycle time. It suits resources that are cheap and used often. Separate I- and D-caches, separate adders for the ALU and for PC + 4, and multiple register-file ports are all examples.</p>
+    <div class="table-wrap"><table>
+        <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th></tr>
+        <tr><td><code>lw R10, 10(R1)</code></td><td>IF</td><td>ID</td><td>EX</td><td><strong>MEM</strong></td><td>WB</td><td></td><td></td><td></td></tr>
+        <tr><td><code>sub R11, R2, R3</code></td><td></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td><td></td></tr>
+        <tr><td><code>add R12, R4, R5</code></td><td></td><td></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td></tr>
+        <tr><td><code>add R13, R6, R7</code></td><td></td><td></td><td></td><td><strong>IF</strong></td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td></tr>
+    </table></div>
+
+    <h3>Solution 3: pipeline the resource</h3>
+    <p>A pipelined unit accepts a new operation every cycle even if each takes several cycles to finish. Pipelining gives high performance, and its control is simpler than managing duplicate units, but some structures, such as RAMs, are hard to pipeline. It pays off when the resource is used often. Fully pipelined floating-point adders and multipliers, for example, are essential for scientific code.</p>
+
+    <h3>Designing structural hazards away</h3>
+    <p>Structural hazards cannot occur if every instruction uses each resource <strong>at most once</strong>, <strong>always in the same pipeline stage</strong>, and <strong>for one cycle</strong>. RISC ISAs are designed with this in mind. In the five-stage pipeline, every instruction uses the I\$ only in F, reads registers only in D, uses the ALU only in X, the D\$ only in M, and writes registers only in W. Two instructions are never in the same stage at once, so they never compete.</p>
+
+    <p>The same ideas appear in hardware generated by <strong>high-level synthesis</strong> (HLS) tools such as Vivado HLS. These tools compile C code into hardware and automatically pipeline the design, typically targeting an <strong>initiation interval</strong> of 1 (a new input every cycle), while handling structural, data and control hazards themselves.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="data-hazards">Data hazards</h2>
+
+    <p>The example instructions so far were independent. Real programs are full of dependences. Two independent additions, <code>add $3,$2,$1</code> and <code>add $6,$5,$4</code>, run correctly in the pipeline. But in</p>
+<pre><code>add  $3, $2, $1
+add  $6, $5, $3</code></pre>
+    <p>the second instruction reads <code>$3</code>, which the first writes. Consider a longer sequence where every later instruction reads <code>$3</code>:</p>
+<pre><code>add  $3, $2, $1      # writes $3
+lw   $4, 0($3)       # reads $3
+addi $6, $3, 1       # reads $3
+sw   $3, 0($7)       # reads $3</code></pre>
+    <p>Picture the cycle in which <code>add</code> reaches write back. At that moment <code>lw</code> is in M, <code>addi</code> is in X and <code>sw</code> is in D.</p>
+    <ul>
+        <li><code>add</code> is writing its result into <code>$3</code> in the current cycle.</li>
+        <li><code>lw</code> read <code>$3</code> two cycles ago, in its decode stage, so it got the old, wrong value.</li>
+        <li><code>addi</code> read <code>$3</code> one cycle ago and also got the wrong value.</li>
+        <li><code>sw</code> is reading <code>$3</code> in this cycle. Whether it gets the new value depends on the register file design. It works if the register file writes in the first half of the cycle and reads in the second half, a common design.</li>
+    </ul>
+    <p>Each of these is a <strong>read-after-write (RAW)</strong> dependence: a later instruction reads a location that an earlier instruction writes. In this pipeline, a register is written in W but read in D, three stages earlier, so an instruction that reads a register within two instructions of the one that writes it gets a stale value unless the hardware intervenes.</p>
+
+    <h3>Dependences through memory</h3>
+    <p>What about a store followed by a load to the same address, such as <code>sw $5,0($1)</code> then <code>lw $4,0($1)</code>? In this pipeline it works without any help. Both instructions access data memory in the same stage, M, so the store writes memory in its M cycle and the load reads it one cycle later, in its own M cycle. Memory accesses happen in program order. (Out-of-order processors, which can execute a load before an earlier store, have to handle this case explicitly. That is the store-to-load forwarding discussed below.)</p>
+
+    <h3>The key observation</h3>
+    <p>Look again at <code>add $3,$2,$1</code> followed immediately by <code>lw $4,0($3)</code>. When <code>lw</code> is in X and <code>add</code> is in M, the situation looks broken: <code>lw</code> read <code>$3</code> from the register file in its decode stage, before <code>add</code> wrote it. But <code>lw</code> has not actually <em>used</em> <code>$3</code> yet; it needs it now, in X, to compute its address. And <code>add</code> has already <em>computed</em> <code>$3</code>; the value is sitting in the X/M pipeline register. The correct value exists inside the pipeline. It just has not reached the register file yet.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="forwarding">Forwarding (bypassing)</h2>
+
+    <p>There are two ways to handle RAW hazards. The first is to stall the dependent instruction until the value has been written to the register file. Dependences are so common that this would cost a large amount of performance. The second is <strong>bypassing</strong>, also called <strong>forwarding</strong>: read the value from an intermediate microarchitectural source, a pipeline register, instead of waiting for it to reach its primary architectural source, the register file. An ALU result is ready at the end of X. A loaded value is ready at the end of M. The hardware needs two additions:</p>
+    <ul>
+        <li><strong>Comparators</strong> for each combination of a destination register in a later pipeline register and a source register of the instruction in X. For example: does the X/M register hold an instruction that writes a register, and is that register the same as the source register of the instruction in D/X?</li>
+        <li><strong>Muxes</strong> in front of the ALU inputs (and elsewhere) to select the forwarded value instead of the value read from the register file.</li>
+    </ul>
+    <p>With forwarding, the pipeline stalls only when it is truly necessary. Forwarding paths are named by where the value comes from and which stage receives it.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 760 330" width="760" role="img" aria-label="Forwarding paths MX, WX and WM in the five-stage pipeline">
+        <defs>
+          <marker id="c2-arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+          <marker id="c2-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/></marker>
+          <marker id="c2-arrow-grn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5c8a3a"/></marker>
+          <marker id="c2-arrow-pur" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7d5a9e"/></marker>
+        </defs>
+        <!-- pipeline registers -->
+        <g fill="#f2f2f2" stroke="#888" stroke-width="1.5">
+          <rect x="60" y="90" width="26" height="170"/><rect x="330" y="90" width="26" height="170"/>
+          <rect x="560" y="90" width="26" height="170"/>
+        </g>
+        <g font-size="12" font-weight="bold" fill="#333" text-anchor="middle">
+          <text x="73" y="280">D/X</text><text x="343" y="280">X/M</text><text x="573" y="280">M/W</text>
+        </g>
+        <g font-size="11" fill="#333" text-anchor="middle">
+          <text x="73" y="134">A</text><text x="73" y="204">B</text><text x="343" y="164">O</text><text x="343" y="224">B</text>
+          <text x="573" y="164">O / D</text>
+        </g>
+        <!-- muxes -->
+        <rect x="150" y="110" width="16" height="50" rx="6" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <rect x="150" y="180" width="16" height="50" rx="6" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <polygon points="220,110 270,135 270,205 220,230 220,185 232,170 220,155" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="252" y="174" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="430" y="140" width="80" height="80" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="470" y="176" text-anchor="middle" font-size="12" fill="#333">Data</text>
+        <text x="470" y="192" text-anchor="middle" font-size="12" fill="#333">memory</text>
+        <rect x="395" y="205" width="14" height="40" rx="6" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <!-- normal wires -->
+        <g fill="none" stroke="#555" stroke-width="1.5">
+          <line x1="86" y1="130" x2="148" y2="130" marker-end="url(#c2-arrow3)"/>
+          <line x1="86" y1="200" x2="148" y2="200" marker-end="url(#c2-arrow3)"/>
+          <line x1="166" y1="135" x2="218" y2="135" marker-end="url(#c2-arrow3)"/>
+          <line x1="166" y1="205" x2="218" y2="205" marker-end="url(#c2-arrow3)"/>
+          <line x1="270" y1="160" x2="328" y2="160" marker-end="url(#c2-arrow3)"/>
+          <path d="M120,200 L120,240 L328,240" marker-end="url(#c2-arrow3)"/>
+          <line x1="356" y1="160" x2="428" y2="160" marker-end="url(#c2-arrow3)"/>
+          <line x1="356" y1="225" x2="393" y2="225" marker-end="url(#c2-arrow3)"/>
+          <line x1="409" y1="225" x2="428" y2="210" marker-end="url(#c2-arrow3)"/>
+          <line x1="510" y1="170" x2="558" y2="170" marker-end="url(#c2-arrow3)"/>
+          <path d="M370,160 L370,125 L540,125 L540,150 L558,150" marker-end="url(#c2-arrow3)"/>
+          <line x1="586" y1="160" x2="640" y2="160" marker-end="url(#c2-arrow3)"/>
+        </g>
+        <text x="645" y="156" font-size="11" fill="#333">to register file</text>
+        <text x="645" y="170" font-size="11" fill="#333">(write back)</text>
+        <!-- MX bypass (red) -->
+        <path d="M378,125 L378,60 L140,60 L140,120 L148,120" fill="none" stroke="#b5523b" stroke-width="2" marker-end="url(#c2-arrow-red)"/>
+        <path d="M140,92 L135,92 L135,190 L148,190" fill="none" stroke="#b5523b" stroke-width="2" marker-end="url(#c2-arrow-red)"/>
+        <text x="260" y="54" font-size="12" font-weight="bold" fill="#b5523b" text-anchor="middle">MX bypass (from X/M)</text>
+        <!-- WX bypass (green) -->
+        <path d="M610,160 L610,30 L125,30 L125,145 L148,145" fill="none" stroke="#5c8a3a" stroke-width="2" marker-end="url(#c2-arrow-grn)"/>
+        <path d="M125,140 L118,140 L118,215 L148,215" fill="none" stroke="#5c8a3a" stroke-width="2" marker-end="url(#c2-arrow-grn)"/>
+        <text x="370" y="24" font-size="12" font-weight="bold" fill="#5c8a3a" text-anchor="middle">WX bypass (from M/W)</text>
+        <!-- WM bypass (purple) -->
+        <path d="M600,160 L600,300 L402,300 L402,247" fill="none" stroke="#7d5a9e" stroke-width="2" marker-end="url(#c2-arrow-pur)"/>
+        <text x="500" y="318" font-size="12" font-weight="bold" fill="#7d5a9e" text-anchor="middle">WM bypass (M/W to store data)</text>
+      </svg>
+      <figcaption>Figure 5. Forwarding paths. Muxes in front of both ALU inputs can select the register value from D/X, the ALU result in X/M (MX bypass, red), or the result in M/W (WX bypass, green). A mux in front of the data memory's write-data input can take a loaded value from M/W (WM bypass, purple).</figcaption>
+    </figure>
+
+    <div class="table-wrap"><table>
+        <caption>The three forwarding paths of the five-stage pipeline.</caption>
+        <tr><th>Path</th><th>Source</th><th>Destination</th><th>Example (older; younger)</th></tr>
+        <tr><td><strong>MX</strong></td><td>X/M register: ALU result of the instruction one ahead</td><td>ALU input in X</td><td><code>add $3,$2,$1</code>; <code>lw $4,0($3)</code></td></tr>
+        <tr><td><strong>WX</strong></td><td>M/W register: result of the instruction two ahead</td><td>ALU input in X</td><td><code>add $3,$2,$1</code>; (one other instruction); <code>lw $4,0($3)</code></td></tr>
+        <tr><td><strong>WM</strong></td><td>M/W register: data just loaded</td><td>store-data input of data memory in M</td><td><code>lw $3,0($2)</code>; <code>sw $3,0($4)</code></td></tr>
+    </table></div>
+
+    <p>The <strong>MX bypass</strong> handles a dependent instruction immediately after the producer. The <strong>WX bypass</strong> handles a dependent instruction two behind the producer, when the producer has moved on to the M/W register. Both ALU inputs need MX and WX paths, since either source operand might be the dependent one. For example, <code>add $4,$2,$3</code> uses <code>$3</code> as its second operand, so it needs forwarding on the B input. The <strong>WM bypass</strong> makes sense for a load immediately followed by a store of the loaded value, which is exactly what a memory copy (memcpy) loop does: the store needs the data in its M stage, and the load has just produced it in the M/W register. If the dependent instruction is three behind the producer, no bypass is needed: it reads the register file in D in the same cycle the producer writes it in W, and the write-first, read-second register file returns the new value.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span>
+        <p>The unoptimized (<code>-O0</code>) matrix multiply in <a href="labs.html#lab1">Lab 1</a> and Lab 2 is a real-world data hazard. At <code>-O0</code> the compiler keeps the running sum in a stack slot instead of a register. Every iteration of the inner loop loads the accumulator from memory, adds a product and stores it back, and the next iteration's load depends on that store. The out-of-order core resolves this read-after-write dependence through memory with <strong>store-to-load forwarding</strong>: the load takes its value directly from the pending store instead of from the cache. Even so, each iteration must wait for the previous iteration's load-add-store chain to finish, so the loop runs as one long serial dependence chain. Top-down profiling therefore classifies the kernel as <strong>Core Bound</strong>, a back-end bottleneck in the execution core, rather than memory bound. Keeping the accumulator in a register (higher optimization levels, or a local variable) breaks the memory chain.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="load-use">Load-use hazards and scheduling</h2>
+
+    <p>Forwarding cannot fix every RAW hazard. A load produces its value only at the <strong>end of M</strong>, but an immediately following instruction needs the value at the <strong>start of its X</strong>, which is the same cycle. Forwarding would have to send the value backward in time. The hardware must stall the dependent instruction for one cycle, after which the loaded value can be forwarded from the M/W register into X. This is a <strong>load-use hazard</strong>.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 290" width="720" role="img" aria-label="Load-use hazard: impossible forwarding without a stall, and one stall cycle with forwarding">
+        <defs>
+          <marker id="c2-arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5c8a3a"/></marker>
+          <marker id="c2-arrow5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/></marker>
+        </defs>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="200" y="18">1</text><text x="260" y="18">2</text><text x="320" y="18">3</text><text x="380" y="18">4</text>
+          <text x="440" y="18">5</text><text x="500" y="18">6</text><text x="560" y="18">7</text><text x="620" y="18">8</text>
+        </g>
+        <text x="10" y="40" font-size="12" font-weight="bold" fill="#b5523b">Without a stall (impossible)</text>
+        <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#333">
+          <text x="10" y="66">lw  R3,10(R1)</text><text x="10" y="96">add R4,R3,R5</text><text x="10" y="126">add R6,R3,R5</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="172" y="50" width="56" height="24" fill="#f2f2f2"/><text x="200" y="67">IF</text>
+          <rect x="232" y="50" width="56" height="24" fill="#e8eef9"/><text x="260" y="67">ID</text>
+          <rect x="292" y="50" width="56" height="24" fill="#f8e5e0"/><text x="320" y="67">EX</text>
+          <rect x="352" y="50" width="56" height="24" fill="#edf4e6"/><text x="380" y="67">MEM</text>
+          <rect x="412" y="50" width="56" height="24" fill="#f1eaf6"/><text x="440" y="67">WB</text>
+          <rect x="232" y="80" width="56" height="24" fill="#f2f2f2"/><text x="260" y="97">IF</text>
+          <rect x="292" y="80" width="56" height="24" fill="#e8eef9"/><text x="320" y="97">ID</text>
+          <rect x="352" y="80" width="56" height="24" fill="#f8e5e0"/><text x="380" y="97">EX</text>
+          <rect x="412" y="80" width="56" height="24" fill="#edf4e6"/><text x="440" y="97">MEM</text>
+          <rect x="472" y="80" width="56" height="24" fill="#f1eaf6"/><text x="500" y="97">WB</text>
+          <rect x="292" y="110" width="56" height="24" fill="#f2f2f2"/><text x="320" y="127">IF</text>
+          <rect x="352" y="110" width="56" height="24" fill="#e8eef9"/><text x="380" y="127">ID</text>
+          <rect x="412" y="110" width="56" height="24" fill="#f8e5e0"/><text x="440" y="127">EX</text>
+          <rect x="472" y="110" width="56" height="24" fill="#edf4e6"/><text x="500" y="127">MEM</text>
+          <rect x="532" y="110" width="56" height="24" fill="#f1eaf6"/><text x="560" y="127">WB</text>
+        </g>
+        <path d="M406,64 L360,86" fill="none" stroke="#b5523b" stroke-width="2" marker-end="url(#c2-arrow5)"/>
+        <path d="M408,70 L416,114" fill="none" stroke="#5c8a3a" stroke-width="2" marker-end="url(#c2-arrow4)"/>
+        <text x="600" y="72" font-size="11" fill="#b5523b">red: would go</text>
+        <text x="600" y="86" font-size="11" fill="#b5523b">backward in time</text>
+        <line x1="10" y1="152" x2="700" y2="152" stroke="#ccc"/>
+        <text x="10" y="176" font-size="12" font-weight="bold" fill="#5c8a3a">With one stall cycle</text>
+        <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#333">
+          <text x="10" y="202">lw  R3,10(R1)</text><text x="10" y="232">add R4,R3,R5</text><text x="10" y="262">add R6,R3,R5</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="172" y="186" width="56" height="24" fill="#f2f2f2"/><text x="200" y="203">IF</text>
+          <rect x="232" y="186" width="56" height="24" fill="#e8eef9"/><text x="260" y="203">ID</text>
+          <rect x="292" y="186" width="56" height="24" fill="#f8e5e0"/><text x="320" y="203">EX</text>
+          <rect x="352" y="186" width="56" height="24" fill="#edf4e6"/><text x="380" y="203">MEM</text>
+          <rect x="412" y="186" width="56" height="24" fill="#f1eaf6"/><text x="440" y="203">WB</text>
+          <rect x="232" y="216" width="56" height="24" fill="#f2f2f2"/><text x="260" y="233">IF</text>
+          <rect x="292" y="216" width="56" height="24" fill="#e8eef9"/><text x="320" y="233">ID</text>
+          <rect x="352" y="216" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="380" y="233" fill="#b5523b">stall</text>
+          <rect x="412" y="216" width="56" height="24" fill="#f8e5e0"/><text x="440" y="233">EX</text>
+          <rect x="472" y="216" width="56" height="24" fill="#edf4e6"/><text x="500" y="233">MEM</text>
+          <rect x="532" y="216" width="56" height="24" fill="#f1eaf6"/><text x="560" y="233">WB</text>
+          <rect x="292" y="246" width="56" height="24" fill="#f2f2f2"/><text x="320" y="263">IF</text>
+          <rect x="352" y="246" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="380" y="263" fill="#b5523b">stall</text>
+          <rect x="412" y="246" width="56" height="24" fill="#e8eef9"/><text x="440" y="263">ID</text>
+          <rect x="472" y="246" width="56" height="24" fill="#f8e5e0"/><text x="500" y="263">EX</text>
+          <rect x="532" y="246" width="56" height="24" fill="#edf4e6"/><text x="560" y="263">MEM</text>
+          <rect x="592" y="246" width="56" height="24" fill="#f1eaf6"/><text x="620" y="263">WB</text>
+        </g>
+        <path d="M408,200 L420,218" fill="none" stroke="#5c8a3a" stroke-width="2" marker-end="url(#c2-arrow4)"/>
+      </svg>
+      <figcaption>Figure 6. Load-use hazard. Top: the load's value appears at the end of MEM in cycle 4, too late for the next instruction's EX in the same cycle (red arrow), although the instruction after that can receive it (green). Bottom: one stall cycle delays the dependent add, and the value is forwarded from the end of MEM into its EX in cycle 5. The stall also delays the instruction behind it.</figcaption>
+    </figure>
+
+    <h3>Help from the compiler</h3>
+    <p>The compiler can avoid the stall by <strong>scheduling</strong> code so that a load is not immediately followed by an instruction that uses its result. Some early RISC machines went further with <strong>delayed loads</strong>. The architecture defines the instruction slot right after a load as a <strong>load delay slot</strong>, in which the loaded value is not yet available. The hardware has no interlock to detect the hazard; it assumes the compiler never puts a dependent instruction in that slot, and the compiler tries to fill it with useful independent work. This approach has limits:</p>
+    <ul>
+        <li>The compiler can usually reorder instructions only within a basic block between branches, a window of about 5-6 instructions.</li>
+        <li>Loads and stores are hard to swap, because the compiler often cannot prove that two addresses differ (the aliasing problem).</li>
+        <li>It makes part of the implementation <strong>architecturally visible</strong>. The delay slot reflects one particular pipeline, and later implementations with different pipelines must still honor it.</li>
+    </ul>
+
+    <div class="box example"><span class="box-title">Worked example: scheduling to remove load-use stalls</span>
+        <p>Source code: <code>a = b + c; d = e - f;</code></p>
+        <div class="table-wrap"><table>
+            <tr><th>Unoptimized schedule</th><th>Optimized schedule</th></tr>
+            <tr><td><code>LW  Rb, b</code></td><td><code>LW  Rb, b</code></td></tr>
+            <tr><td><code>LW  Rc, c</code></td><td><code>LW  Rc, c</code></td></tr>
+            <tr><td><code>ADD Ra, Rb, Rc</code></td><td><code>LW  Re, e</code> (moved up)</td></tr>
+            <tr><td><code>SW  a, Ra</code></td><td><code>ADD Ra, Rb, Rc</code></td></tr>
+            <tr><td><code>LW  Re, e</code></td><td><code>LW  Rf, f</code></td></tr>
+            <tr><td><code>LW  Rf, f</code></td><td><code>SW  a, Ra</code></td></tr>
+            <tr><td><code>SUB Rd, Re, Rf</code></td><td><code>SUB Rd, Re, Rf</code> (moved down)</td></tr>
+            <tr><td><code>SW  d, Rd</code></td><td><code>SW  d, Rd</code></td></tr>
+        </table></div>
+        <p>In the unoptimized schedule, <code>ADD</code> uses <code>Rc</code> right after it is loaded, and <code>SUB</code> uses <code>Rf</code> right after it is loaded: two load-use stalls, so 8 instructions take 10 issue cycles. (<code>SW a, Ra</code> right after <code>ADD</code> is fine; the MX bypass supplies Ra.) In the optimized schedule, every load is followed by an independent instruction before its value is used: <code>LW Re</code> separates <code>LW Rc</code> from <code>ADD</code>, and <code>SW a, Ra</code> separates <code>LW Rf</code> from <code>SUB</code>. Both stalls disappear and the code takes 8 issue cycles, a 20% saving.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="multicycle">Multicycle operations</h2>
+
+    <p>The basic RISC pipeline assumes every operation finishes execute in one cycle. Real processors do not work that way. Floating-point addition and integer or floating-point multiplication take about 2 to 6 cycles. Integer and floating-point division and square root take about 20 to 50 cycles. A cache miss can take hundreds of cycles. These operations are hard to pipeline, they differ in latency, and they take different numbers of operands.</p>
+    <p>The standard extension gives the execute stage several parallel functional units, and lets an instruction stay in its unit for as many cycles as it needs. If an instruction cannot proceed into its execute unit, it stalls every instruction behind it.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 740 270" width="740" role="img" aria-label="Pipeline with integer unit, seven-stage multiplier, four-stage FP adder and unpipelined divider">
+        <defs>
+          <marker id="c2-arrow6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+        </defs>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="10" y="118" width="50" height="34" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="35" y="140">IF</text>
+          <rect x="60" y="118" width="50" height="34" fill="#e8eef9" stroke="#555" stroke-width="1.5"/><text x="85" y="140">ID</text>
+          <rect x="630" y="118" width="50" height="34" fill="#edf4e6" stroke="#555" stroke-width="1.5"/><text x="655" y="140">MEM</text>
+          <rect x="680" y="118" width="50" height="34" fill="#f1eaf6" stroke="#555" stroke-width="1.5"/><text x="705" y="140">WB</text>
+        </g>
+        <text x="380" y="22" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">Integer unit</text>
+        <rect x="355" y="30" width="50" height="30" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="380" y="50" text-anchor="middle" font-size="12" fill="#333">EX</text>
+        <text x="380" y="80" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">FP / integer multiply</text>
+        <g font-size="11" fill="#333" text-anchor="middle">
+          <rect x="190" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="213" y="106">M1</text>
+          <rect x="245" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="268" y="106">M2</text>
+          <rect x="300" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="323" y="106">M3</text>
+          <rect x="355" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="378" y="106">M4</text>
+          <rect x="410" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="433" y="106">M5</text>
+          <rect x="465" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="488" y="106">M6</text>
+          <rect x="520" y="88" width="46" height="28" fill="#fbf1de" stroke="#c08a2c"/><text x="543" y="106">M7</text>
+        </g>
+        <text x="380" y="146" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">FP adder</text>
+        <g font-size="11" fill="#333" text-anchor="middle">
+          <rect x="270" y="154" width="46" height="28" fill="#edf4e6" stroke="#5c8a3a"/><text x="293" y="172">A1</text>
+          <rect x="325" y="154" width="46" height="28" fill="#edf4e6" stroke="#5c8a3a"/><text x="348" y="172">A2</text>
+          <rect x="380" y="154" width="46" height="28" fill="#edf4e6" stroke="#5c8a3a"/><text x="403" y="172">A3</text>
+          <rect x="435" y="154" width="46" height="28" fill="#edf4e6" stroke="#5c8a3a"/><text x="458" y="172">A4</text>
+        </g>
+        <text x="380" y="210" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">FP / integer divider (not pipelined)</text>
+        <rect x="190" y="218" width="376" height="32" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="378" y="239" text-anchor="middle" font-size="12" fill="#333">DIV: one operation at a time, about 25 cycles</text>
+        <g fill="none" stroke="#555" stroke-width="1.3">
+          <path d="M110,128 L353,45" marker-end="url(#c2-arrow6)"/>
+          <path d="M110,132 L188,102" marker-end="url(#c2-arrow6)"/>
+          <path d="M110,138 L268,168" marker-end="url(#c2-arrow6)"/>
+          <path d="M110,142 L188,234" marker-end="url(#c2-arrow6)"/>
+          <path d="M405,45 L628,128" marker-end="url(#c2-arrow6)"/>
+          <path d="M566,102 L628,132" marker-end="url(#c2-arrow6)"/>
+          <path d="M481,168 L628,140" marker-end="url(#c2-arrow6)"/>
+          <path d="M566,234 L628,146" marker-end="url(#c2-arrow6)"/>
+        </g>
+      </svg>
+      <figcaption>Figure 7. A pipeline with four execute units. The integer unit takes one cycle, the multiplier is a seven-stage pipeline (M1 to M7), the FP adder a four-stage pipeline (A1 to A4), and the divider is unpipelined. All paths rejoin at MEM and WB.</figcaption>
+    </figure>
+
+    <h3>Latency and initiation interval</h3>
+    <p>Two numbers describe a functional unit.</p>
+    <ul>
+        <li>The <strong>initiation interval</strong> is the number of cycles that must elapse between issuing two operations of the same type. An initiation interval of 1 means the unit is fully pipelined.</li>
+        <li>The <strong>latency</strong> is the number of cycles between an instruction that produces a result and an instruction that uses it. A latency of 0 means a dependent instruction can follow immediately, with forwarding.</li>
+    </ul>
+    <div class="table-wrap"><table>
+        <caption>Latency and initiation interval of the functional units in Figure 7.</caption>
+        <tr><th>Functional unit</th><th class="num">Latency</th><th class="num">Initiation interval</th></tr>
+        <tr><td>Integer ALU</td><td class="num">0</td><td class="num">1</td></tr>
+        <tr><td>Data memory (load)</td><td class="num">1</td><td class="num">1</td></tr>
+        <tr><td>FP add</td><td class="num">3</td><td class="num">1</td></tr>
+        <tr><td>FP multiply</td><td class="num">6</td><td class="num">1</td></tr>
+        <tr><td>FP divide</td><td class="num">24</td><td class="num">24</td></tr>
+    </table></div>
+    <p>For the pipelined units, latency is the number of execute stages minus one: 4 - 1 = 3 for the adder and 7 - 1 = 6 for the multiplier. The data-memory latency of 1 is the load-use stall from the previous section. The divider's initiation interval of 24 means it is not pipelined: a second divide must wait until the first is finished.</p>
+
+    <div class="box example"><span class="box-title">Worked example: a long divide and a dependent add</span>
+        <div class="table-wrap"><table>
+            <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>&hellip;</th><th>28</th><th>29</th><th>30</th></tr>
+            <tr><td><code>ADD R1, R2, R3</code></td><td>IF</td><td>ID</td><td>EX</td><td>MEM</td><td>WB</td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td><code>DIVD F2, F2, F3</code></td><td></td><td>IF</td><td>ID</td><td>E1</td><td>E2</td><td>E3</td><td>&hellip;</td><td>E25</td><td>MEM</td><td>WB</td></tr>
+            <tr><td><code>ADDD F10, F2, F8</code></td><td></td><td></td><td>IF</td><td>ID</td><td><em>stall</em></td><td><em>stall</em></td><td><em>stall</em></td><td><em>stall</em></td><td>E1</td><td>E2</td></tr>
+        </table></div>
+        <p><code>DIVD</code> occupies the divider for 25 execute cycles, E1 through E25. That matches the table's latency of 24, since latency is execute cycles minus one. <code>ADDD</code> reads F2, which <code>DIVD</code> produces, so it waits in ID until the divide result is ready, then starts its first FP-add stage in the cycle after E25, receiving F2 by forwarding. Any instruction behind <code>ADDD</code> in the in-order pipeline waits as well.</p>
+    </div>
+
+    <h3>New hazards from multicycle units</h3>
+    <p>Multicycle operations create problems that the simple pipeline never had.</p>
+    <ul>
+        <li><strong>Structural hazards on unpipelined units.</strong> Two divides in a row collide in the divider.</li>
+        <li><strong>Out-of-order completion.</strong> A short integer instruction issued after a long divide finishes first. Several instructions may then reach write back in the same cycle and need more than one register-file write port, another structural hazard.</li>
+        <li><strong>Write-after-write (WAW) hazards.</strong> If <code>DIVD F2,...</code> is followed by a faster <code>ADDD F2,...</code>, the add can write F2 first, and the divide later overwrites it with an older value. The register would end up holding the wrong result.</li>
+    </ul>
+    <p>To handle these, the decode stage performs three extra checks before letting an instruction proceed:</p>
+    <ol>
+        <li><strong>Structural:</strong> the needed functional unit is not busy, and a register write port will be available when the instruction reaches write back.</li>
+        <li><strong>RAW:</strong> none of the instruction's source registers is the pending destination of an instruction still in the pipeline whose result will not be ready (or forwardable) when this instruction needs it.</li>
+        <li><strong>WAW:</strong> no instruction in A1 to A4, M1 to M7 or the divider has the same destination register. If one does, stall.</li>
+    </ol>
+    <p>The concepts are the same as in the five-stage pipeline; only the checking logic is more complicated.</p>
+
+    <h3>Looking ahead: instruction-level parallelism</h3>
+    <p>Overlapping independent instructions is called exploiting <strong>instruction-level parallelism (ILP)</strong>, a major source of CPU performance. Pipelining is the first technique. Later ones build on it: superscalar issue of several instructions per cycle, hardware speculation with dynamic branch prediction, and dynamic instruction scheduling (scoreboarding, Tomasulo's algorithm, and register renaming, which removes the false WAR and WAW dependences). These techniques fit together, and <a href="03-ilp.html">Chapter 3</a> covers them.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="control-hazards">Control hazards</h2>
+
+    <p>A branch decides which instruction comes next, but a pipeline must fetch a new instruction every cycle, long before the branch has been evaluated. Consider:</p>
+<pre><code>if (1 == a) {
+    b = 5;
+} else {
+    b = func(x, y);
+}</code></pre>
+    <p>The compiled branch for the <code>if</code> determines whether the next instructions come from the <code>then</code> path or the <code>else</code> path. Control hazards are central to the performance of modern processors: almost every design decision changes depending on whether branch prediction is assumed to be perfect or realistic.</p>
+
+    <h3>When is a branch resolved?</h3>
+    <p>In the five-stage pipeline, a branch compares its operands and computes its target in the <strong>X stage</strong>. By the time the outcome is known, at the end of the branch's X cycle, two younger instructions have already been fetched into the F/D and D/X registers. There are two options.</p>
+    <ol>
+        <li><strong>Wait</strong> until every branch is resolved before fetching further. This costs a two-cycle penalty on every branch.</li>
+        <li><strong>Fetch past the branch</strong> before its outcome is known, in other words, predict. The simplest prediction is <strong>not taken</strong>: keep fetching PC + 4. At fetch time the hardware cannot even tell yet that an instruction is a branch, so continuing sequentially is the natural default. If the branch turns out to be taken, the wrongly fetched instructions must be thrown away.</li>
+    </ol>
+
+    <h3>Recovery by flushing</h3>
+    <p>When a branch predicted not-taken is actually taken, the two instructions in F/D and D/X are on the wrong path. The pipeline <strong>flushes</strong> them by replacing them with no-operations (NOPs), using muxes at the inputs of those pipeline registers, and redirects fetch to the branch target. Flushing is safe because those instructions are still in the first two stages and have not yet changed any permanent state: registers are written only in W and memory only in M. The cost is a <strong>two-cycle penalty for every taken branch</strong>.</p>
+
+    <figure class="mathjax_ignore">
+      <svg viewBox="0 0 720 230" width="720" role="img" aria-label="Control hazard: two wrong-path instructions flushed after a taken branch resolves in X">
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="210" y="18">1</text><text x="270" y="18">2</text><text x="330" y="18">3</text><text x="390" y="18">4</text>
+          <text x="450" y="18">5</text><text x="510" y="18">6</text><text x="570" y="18">7</text><text x="630" y="18">8</text>
+        </g>
+        <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#333">
+          <text x="10" y="46">beq (taken)</text><text x="10" y="80">PC+4 (wrong)</text><text x="10" y="114">PC+8 (wrong)</text><text x="10" y="148">target</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="182" y="30" width="56" height="24" fill="#f2f2f2"/><text x="210" y="47">F</text>
+          <rect x="242" y="30" width="56" height="24" fill="#e8eef9"/><text x="270" y="47">D</text>
+          <rect x="302" y="30" width="56" height="24" fill="#f8e5e0" stroke="#b5523b" stroke-width="2"/><text x="330" y="47" font-weight="bold">X</text>
+          <rect x="362" y="30" width="56" height="24" fill="#edf4e6"/><text x="390" y="47">M</text>
+          <rect x="422" y="30" width="56" height="24" fill="#f1eaf6"/><text x="450" y="47">W</text>
+          <rect x="242" y="64" width="56" height="24" fill="#f2f2f2"/><text x="270" y="81">F</text>
+          <rect x="302" y="64" width="56" height="24" fill="#e8eef9"/><text x="330" y="81">D</text>
+          <rect x="362" y="64" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="390" y="81" fill="#b5523b">nop</text>
+          <rect x="422" y="64" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="450" y="81" fill="#b5523b">nop</text>
+          <rect x="482" y="64" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="510" y="81" fill="#b5523b">nop</text>
+          <rect x="302" y="98" width="56" height="24" fill="#f2f2f2"/><text x="330" y="115">F</text>
+          <rect x="362" y="98" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="390" y="115" fill="#b5523b">nop</text>
+          <rect x="422" y="98" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="450" y="115" fill="#b5523b">nop</text>
+          <rect x="482" y="98" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="510" y="115" fill="#b5523b">nop</text>
+          <rect x="542" y="98" width="56" height="24" fill="#fff" stroke="#b5523b" stroke-dasharray="4,3"/><text x="570" y="115" fill="#b5523b">nop</text>
+          <rect x="362" y="132" width="56" height="24" fill="#f2f2f2"/><text x="390" y="149">F</text>
+          <rect x="422" y="132" width="56" height="24" fill="#e8eef9"/><text x="450" y="149">D</text>
+          <rect x="482" y="132" width="56" height="24" fill="#f8e5e0"/><text x="510" y="149">X</text>
+          <rect x="542" y="132" width="56" height="24" fill="#edf4e6"/><text x="570" y="149">M</text>
+          <rect x="602" y="132" width="56" height="24" fill="#f1eaf6"/><text x="630" y="149">W</text>
+        </g>
+        <line x1="360" y1="24" x2="360" y2="170" stroke="#b5523b" stroke-width="1.5" stroke-dasharray="5,3"/>
+        <text x="365" y="186" font-size="11" fill="#b5523b">resolved at end of cycle 3: flush F/D and D/X</text>
+        <text x="10" y="212" font-size="12" fill="#333">Two fetch slots (cycles 2 and 3) are wasted: a two-cycle penalty for each taken branch.</text>
+      </svg>
+      <figcaption>Figure 8. Flushing after a taken branch. The two instructions fetched after the branch (predicted not taken) are converted to NOPs when the branch resolves in X, and fetch restarts at the target in cycle 4.</figcaption>
+    </figure>
+
+    <h3>How much do branches cost?</h3>
+
+    <div class="box example"><span class="box-title">Worked example: branch CPI without and with prediction</span>
+        <p>Instruction mix: branches 20%, loads 20%, stores 10%, other 50%. Suppose 75% of branches are taken, and the pipeline predicts not-taken, so every taken branch pays the 2-cycle flush penalty:</p>
+        $$CPI = 1 + 0.20 \times 0.75 \times 2 = 1.3$$
+        <p>Branches alone cause a 30% slowdown, and deeper pipelines make it worse, because branches resolve later and more wrong-path instructions must be flushed.</p>
+        <p>Now suppose a <strong>dynamic branch predictor</strong> guesses the outcome correctly 95% of the time and fetches from the predicted path. Only the 5% of branches that are mispredicted pay the penalty:</p>
+        $$CPI = 1 + 0.20 \times 0.05 \times 2 = 1.02$$
+        <p>The branch overhead drops from 30% to 2%.</p>
+    </div>
+    <p>The general form is $CPI = 1 + f_{branch} \times f_{mispredict} \times \text{penalty}$, where $f_{branch}$ is the fraction of instructions that are branches and $f_{mispredict}$ is the fraction of branches that go the wrong way. Under predict-not-taken, $f_{mispredict}$ is the fraction of branches that are taken. Under a dynamic predictor, it is one minus the prediction accuracy.</p>
+
+    <h3>Why prediction is needed</h3>
+    <p>The example shows why every modern processor predicts branches. Executing beyond a branch before it is resolved is <strong>speculative execution</strong>. When the speculation is correct, the stall is avoided and results are ready early. When it is wrong, the processor must squash the wrong-path instructions and undo any state they changed, which adds complexity. The net gain depends on how often the guess is right: speculation accuracy is branch-prediction accuracy. Branches turn out to be quite predictable, because loops and error checks behave the same way most of the time. Hardware predictors learn each branch's behavior as the program runs, and must also predict the target address early enough to fetch from it without a bubble. <a href="03-ilp.html">Chapter 3</a> covers how branch predictors work, from simple counters to correlating and neural predictors, and the security problems that speculation creates.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="summary">Summary</h2>
+    <ul>
+        <li>Every instruction goes through fetch, decode and register read, execute, memory and write back, plus the next-PC update. A single-cycle processor does all of this in one cycle, so CPI = 1, but the clock period must fit the slowest instruction (3 ns in the example, against a 1.3 ns weighted average).</li>
+        <li>Pipelining splits the datapath into stages separated by pipeline registers (F/D, D/X, X/M, M/W) that carry each instruction's values and control. It raises throughput, ideally by the number of stages, without shortening any single instruction's latency.</li>
+        <li>$N$ instructions on a $k$-stage pipeline take $k + N - 1$ cycles without stalls. Real pipelines lose to register overhead, forwarding logic and unbalanced stages (in the example, 12 ns &times; CPI 1.5 = 18 ns per instruction instead of the ideal 10).</li>
+        <li>Pipelined CPI is $1 + \sum \text{stall frequency} \times \text{stall cycles}$. Long penalties are fine if rare.</li>
+        <li>Structural hazards are removed by stalling, duplicating resources (separate I\$ and D\$) or pipelining units. RISC pipelines avoid them by using each resource once, in a fixed stage, for one cycle.</li>
+        <li>RAW data hazards occur because registers are read in D but written in W. Forwarding (MX, WX, and WM for load-then-store) supplies values from pipeline registers. Memory RAW is not a hazard in the simple pipeline, because all memory accesses happen in M.</li>
+        <li>A load followed immediately by a use needs one stall cycle, because a value cannot be forwarded backward in time. Compiler scheduling (or architected delay slots) can hide it.</li>
+        <li>Multicycle units (FP add latency 3, multiply 6, divide 24 with initiation interval 24) cause structural hazards, out-of-order completion and WAW hazards. Decode checks for a busy unit, a free write port, RAW and WAW before issuing.</li>
+        <li>Branches resolve in X, so a taken branch costs two cycles of flushed instructions. With 20% branches and 75% taken, predict-not-taken gives CPI 1.3. A 95%-accurate predictor gives 1.02, which is why processors predict branches (<a href="03-ilp.html">Chapter 3</a>).</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="practice">Practice questions</h2>
+
+    <details class="qa"><summary>A single-cycle processor runs an instruction mix where ADD (40%) takes 1.2 ns, loads (30%) take 2.5 ns, stores (20%) take 2.2 ns and branches (10%) take 1.8 ns. What is its clock period, and what is the average time per instruction?</summary>
+        <p>The clock period must fit the slowest instruction, the load, so it is 2.5 ns. With CPI = 1, every instruction takes 2.5 ns regardless of the mix. The weighted average propagation time, $0.4(1.2) + 0.3(2.5) + 0.2(2.2) + 0.1(1.8) = 1.85$ ns, is irrelevant to the clock period. It only shows how much time is wasted per cycle.</p>
+    </details>
+
+    <details class="qa"><summary>A 60 ns single-cycle datapath is split into a 6-stage pipeline. Each pipeline register adds 2 ns, and stalls give CPI = 1.4. What is the time per instruction and the speedup?</summary>
+        <p>Ideal stage delay is $60/6 = 10$ ns. Adding register overhead gives a clock period of 12 ns. Time per instruction is $1.4 \times 12 = 16.8$ ns, so the speedup is $60/16.8 \approx 3.6$x, compared with an ideal 6x.</p>
+    </details>
+
+    <details class="qa"><summary>How many cycles do 100 instructions take on a 5-stage pipeline with no stalls? What is the effective CPI?</summary>
+        <p>$k + N - 1 = 5 + 99 = 104$ cycles. The effective CPI is $104/100 = 1.04$, which approaches 1 as the instruction count grows.</p>
+    </details>
+
+    <details class="qa"><summary>A pipeline has two kinds of stalls: 25% of instructions are loads, and 40% of loads are followed by a dependent instruction (1-cycle stall); 15% of instructions are branches, and 60% of branches are taken with a 2-cycle penalty under predict-not-taken. What is the CPI?</summary>
+        <p>$CPI = 1 + 0.25 \times 0.40 \times 1 + 0.15 \times 0.60 \times 2 = 1 + 0.10 + 0.18 = 1.28$.</p>
+    </details>
+
+    <details class="qa"><summary>With 20% branches, 75% of them taken and a 2-cycle penalty, compare predict-not-taken with a 90%-accurate dynamic predictor.</summary>
+        <p>Predict-not-taken: $1 + 0.2 \times 0.75 \times 2 = 1.3$. 90% predictor: $1 + 0.2 \times 0.10 \times 2 = 1.04$. The predictor makes the processor $1.3/1.04 = 1.25$x faster.</p>
+    </details>
+
+    <details class="qa"><summary>Which forwarding path is needed in each case? (a) <code>add $3,$2,$1</code> then <code>sub $5,$3,$4</code>. (b) <code>add $3,$2,$1</code>, then an independent instruction, then <code>sub $5,$3,$4</code>. (c) <code>lw $3,0($2)</code> then <code>sw $3,0($4)</code>. (d) <code>add $3,$2,$1</code> followed three instructions later by a reader of <code>$3</code>.</summary>
+        <p>(a) MX: the result is in the X/M register when sub is in X. (b) WX: the result is in the M/W register. (c) WM: the loaded value in M/W is forwarded to the store's data input in M. (d) None: the reader's D stage coincides with add's W stage, and a register file that writes in the first half of the cycle and reads in the second half returns the new value.</p>
+    </details>
+
+    <details class="qa"><summary>Why can't forwarding eliminate the stall between lw R3,10(R1) and add R4,R3,R5?</summary>
+        <p>The loaded value exists only at the end of lw's MEM stage, in cycle 4. The add needs it at the start of its EX stage, also in cycle 4. Forwarding it would require sending data backward in time, so the add must stall one cycle and receive the value by forwarding in cycle 5.</p>
+    </details>
+
+    <details class="qa"><summary>A store to address X is followed immediately by a load from address X. Is there a hazard in the five-stage pipeline?</summary>
+        <p>No. Both access memory in the M stage, so the store writes in its M cycle and the load reads in its own M cycle one cycle later. Accesses happen in program order. (Out-of-order processors, which may execute the load early, need store-to-load forwarding or must detect the conflict.)</p>
+    </details>
+
+    <details class="qa"><summary>Reschedule this code to remove load-use stalls: LW R1,a; LW R2,b; ADD R3,R1,R2; SW c,R3; LW R4,d; LW R5,e; SUB R6,R4,R5; SW f,R6.</summary>
+        <p>One valid schedule: LW R1,a; LW R2,b; LW R4,d; ADD R3,R1,R2; LW R5,e; SW c,R3; SUB R6,R4,R5; SW f,R6. Each load is now followed by an independent instruction before its result is used, so both stalls disappear (10 cycles become 8).</p>
+    </details>
+
+    <details class="qa"><summary>Using the latency table (FP add 3, FP multiply 6, FP divide 24 with initiation interval 24), how long must a dependent FP add wait after an FP multiply? Can two divides issue back to back?</summary>
+        <p>A latency of 6 means 6 cycles must separate the multiply from an instruction that uses its result, so the dependent add stalls for 6 cycles if it immediately follows. Two divides cannot issue back to back: the divider's initiation interval of 24 means the second must wait 24 cycles, a structural hazard.</p>
+    </details>
+
+    <details class="qa"><summary>Explain how a WAW hazard can occur in a pipeline with multicycle FP units, and what the decode stage does about it.</summary>
+        <p>Example: DIVD F2,F4,F6 followed by ADDD F2,F8,F10. The add finishes long before the divide, writes F2, and then the divide writes F2 later, leaving the older instruction's value in the register. Decode checks whether any instruction in A1 to A4, M1 to M7 or the divider has the same destination register, and stalls the new instruction if so.</p>
+    </details>
+
+    <details class="qa"><summary>Why is flushing the two instructions after a mispredicted branch safe, and what does it cost?</summary>
+        <p>When the branch resolves in X, the wrong-path instructions are still in F/D and D/X. They have not written the register file (written in W) or memory (written in M), so replacing them with NOPs leaves no trace in architectural state. The cost is two lost cycles per taken branch under predict-not-taken.</p>
+    </details>
+
+    <details class="qa"><summary>What are the drawbacks of delayed loads (load delay slots)?</summary>
+        <p>The compiler can only reorder within a small window between branches (about 5-6 instructions), so it often cannot find useful work for the slot. Loads and stores are hard to reorder because of possible aliasing. And the delay slot makes a detail of one pipeline architecturally visible, which future implementations must keep honoring.</p>
+    </details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+        <h4>Problem 1: Clock period and speedup from stage delays</h4>
+        <p>A five-stage pipeline has these stage delays: Fetch 220 ps, Decode 180 ps, Execute 260 ps, Memory 300 ps and Write back 140 ps. Every pipeline register adds 40 ps of overhead (clock-to-output delay plus setup time) to the stage it ends. The single-cycle design uses the same logic with one register of the same overhead, and both designs have CPI = 1 with no stalls. See <a href="#single-cycle-performance">single-cycle performance</a> and <a href="#pipeline-performance">pipeline performance</a>.</p>
+        <ol type="a">
+            <li>What is the clock period of the single-cycle design and of the pipelined design?</li>
+            <li>What is the speedup of the pipeline over the single-cycle design for 20 instructions, and as the number of instructions grows without bound? The ideal speedup of a five-stage pipeline is 5. Why is the result lower?</li>
+            <li>What is the latency of one instruction in each design? Is pipelining still worthwhile?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> Single-cycle: $220 + 180 + 260 + 300 + 140 + 40 = 1140$ ps. Pipelined: the clock must fit the slowest stage plus the register overhead, $300 + 40 = 340$ ps (the Memory stage).</p>
+            <p><strong>(b)</strong> For $n = 20$: single-cycle time is $20 \times 1140 = 22{,}800$ ps. The pipeline needs $5 + 20 - 1 = 24$ cycles, so $24 \times 340 = 8{,}160$ ps. The speedup is $22{,}800/8{,}160 = 2.79$. As $n \to \infty$ the fill time disappears and the speedup tends to $1140/340 = 3.35$. It is below 5 for two reasons: the stages are unbalanced (the 300 ps stage is well above the 220 ps average), and each stage pays 40 ps of register overhead. Even with perfectly balanced stages the period would be $1100/5 + 40 = 260$ ps and the speedup $1140/260 = 4.38$.</p>
+            <p><strong>(c)</strong> Single-cycle: 1140 ps. Pipelined: $5 \times 340 = 1700$ ps, which is 49% longer, because every instruction passes through five stages of the slow clock. Pipelining is still worthwhile because it raises throughput, one instruction every 340 ps instead of every 1140 ps. Two instructions already finish sooner ($2 \times 1140 = 2280$ ps versus $6 \times 340 = 2040$ ps).</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Expecting the latency of one instruction to improve. Latency is stages $\times$ (slowest stage + overhead), which is longer than the single-cycle time. Only throughput improves.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 2: Listing RAW dependences</h4>
+        <p>Consider this sequence on the five-stage pipeline of this chapter, with full forwarding (MX, WX and WM) and a register file that writes in the first half of a cycle and reads in the second half.</p>
+<pre><code>I1:  lw   $2, 0($1)
+I2:  add  $3, $2, $4
+I3:  sub  $5, $3, $2
+I4:  and  $6, $5, $1
+I5:  or   $7, $6, $3</code></pre>
+        <ol type="a">
+            <li>List every RAW dependence as (producer, consumer, register).</li>
+            <li>Which one still causes a stall with full forwarding, and why? How many cycles does the whole sequence take to finish?</li>
+            <li>Could a compiler remove the stall by reordering only these five instructions?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> There are six RAW dependences, including two that are not between adjacent instructions.</p>
+            <div class="table-wrap"><table>
+                <tr><th>Producer, consumer, register</th><th class="num">Distance</th><th>How it is satisfied</th></tr>
+                <tr><td>I1 &rarr; I2, <code>$2</code></td><td class="num">1</td><td>Load-use: one stall cycle, then forwarding from M/W into X</td></tr>
+                <tr><td>I1 &rarr; I3, <code>$2</code></td><td class="num">2</td><td>Would need WX, but I2's stall delays I3, so I3 reads <code>$2</code> in D in the cycle when I1 writes it (no bypass needed)</td></tr>
+                <tr><td>I2 &rarr; I3, <code>$3</code></td><td class="num">1</td><td>MX bypass</td></tr>
+                <tr><td>I2 &rarr; I5, <code>$3</code></td><td class="num">3</td><td>None: I5 reads in D in the cycle when I2 writes in W</td></tr>
+                <tr><td>I3 &rarr; I4, <code>$5</code></td><td class="num">1</td><td>MX bypass</td></tr>
+                <tr><td>I4 &rarr; I5, <code>$6</code></td><td class="num">1</td><td>MX bypass</td></tr>
+            </table></div>
+            <p><strong>(b)</strong> Only I1 &rarr; I2 stalls. The load produces <code>$2</code> at the end of its M stage (cycle 4), but I2 needs it at the start of its X stage, which would also be cycle 4, so I2 must wait one cycle (X in cycle 5). The five instructions then occupy these cycles: I1 F1 D2 X3 M4 W5; I2 F2 D3 stall4 X5 M6 W7; I3 F3 stall4 D5 X6 M7 W8; I4 F5 D6 X7 M8 W9; I5 F6 D7 X8 M9 W10. The sequence takes 10 cycles, which is $5 + 5 - 1 = 9$ plus one stall.</p>
+            <p><strong>(c)</strong> No. The stall needs an independent instruction between I1 and I2, but I3, I4 and I5 each depend on I2 (directly or through I3 and I4). The compiler has nothing to move there.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Listing only adjacent pairs. I1 &rarr; I3 and I2 &rarr; I5 are RAW dependences too, even though no stall (or bypass) is needed for I2 &rarr; I5.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 3: CPI with load-use stalls and flushes, then a deeper pipeline</h4>
+        <p>A five-stage pipeline with a 1.0 ns clock uses full forwarding and predicts every branch not taken. The mix is 25% loads, 10% stores, 20% branches and 45% ALU instructions. 40% of loads are immediately followed by a dependent instruction (a one-cycle load-use stall). 55% of branches are taken, and a taken branch costs a two-cycle flush. See <a href="#pipeline-performance">CPI of a pipelined processor</a>, <a href="#load-use">load-use hazards</a> and <a href="#control-hazards">control hazards</a>.</p>
+        <ol type="a">
+            <li>Compute the CPI and the time per instruction.</li>
+            <li>A 10-stage redesign has a 0.6 ns clock, but branches resolve later (a taken branch now costs 5 cycles) and a load-use stall costs 2 cycles. Compute its CPI, time per instruction and speedup.</li>
+            <li>What is the longest clock period for which the redesign is still no slower than the original?</li>
+            <li>The redesign gets a branch predictor that is right 95% of the time and pays the 5-cycle penalty only when wrong. What are the new CPI and time per instruction?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> $CPI = 1 + 0.25 \times 0.40 \times 1 + 0.20 \times 0.55 \times 2 = 1 + 0.10 + 0.22 = 1.32$. Time per instruction $= 1.32 \times 1.0 = 1.32$ ns. Stores and ALU instructions add nothing.</p>
+            <p><strong>(b)</strong> $CPI = 1 + 0.25 \times 0.40 \times 2 + 0.20 \times 0.55 \times 5 = 1 + 0.20 + 0.55 = 1.75$. Time per instruction $= 1.75 \times 0.6 = 1.05$ ns. Speedup $= (1.32 \times 1.0)/(1.75 \times 0.6) = 1.32/1.05 = 1.26$. The CPI grew by 33%, but the clock shrank by 40%, so the redesign wins.</p>
+            <p><strong>(c)</strong> The redesign is no slower when $1.75 \times T_{new} \le 1.32 \times 1.0$ ns, so $T_{new} \le 1.32/1.75 = 0.754$ ns. Put differently, the clock must be at least $1.75/1.32 = 1.33$ times faster to pay for the higher CPI. At 0.8 ns, the time would be $1.75 \times 0.8 = 1.40$ ns, which is slower than the original.</p>
+            <p><strong>(d)</strong> $CPI = 1 + 0.20 + 0.20 \times 0.05 \times 5 = 1.25$, so the time per instruction is $1.25 \times 0.6 = 0.75$ ns, a speedup of $1.32/0.75 = 1.76$ over the original. Better prediction matters more as the penalty grows.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Charging the flush penalty to every branch. Under predict-not-taken, only taken branches pay: $0.20 \times 0.55 \times 2 = 0.22$, not $0.20 \times 2 = 0.40$. Also compare designs by CPI $\times$ clock period, not by CPI alone.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 4: Fill in the pipeline diagram</h4>
+        <p>The five-stage pipeline predicts not taken, has full forwarding, resolves branches in X and flushes two instructions on a taken branch. The register file writes in the first half of a cycle and reads in the second half. The branch below is taken to label <code>L</code>, which holds the instruction I6. A stalled instruction is written as <code>stall</code> in each cycle it waits (as in <a href="#load-use">Figure 6</a>), and a flushed instruction is written as <code>flush</code> in the cycle after its last real stage. The first row is filled in.</p>
+<pre><code>I1:  lw   $1, 0($2)
+I2:  add  $3, $1, $4
+I3:  beq  $3, $0, L     (taken)
+I4:  sub  $5, $6, $7    (wrong path)
+I5:  or   $8, $9, $10   (wrong path)
+L:
+I6:  xor  $11, $12, $13</code></pre>
+        <div class="table-wrap"><table>
+            <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th></tr>
+            <tr><td>I1 <code>lw</code></td><td>F</td><td>D</td><td>X</td><td>M</td><td>W</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>I2 <code>add</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>I3 <code>beq</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>I4 <code>sub</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>I5 <code>or</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>I6 <code>xor</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        </table></div>
+        <ol type="a">
+            <li>Fill in the table.</li>
+            <li>Which forwarding path supplies <code>$1</code> to I2, and which supplies <code>$3</code> to I3?</li>
+            <li>In cycle 4, which pipeline state is frozen, and what enters the X stage?</li>
+            <li>How many cycles do the four instructions that complete (I1, I2, I3 and I6) take, and how many of those cycles are lost to the stall and to the flush?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong></p>
+            <div class="table-wrap"><table>
+                <tr><th>Instruction</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th></tr>
+                <tr><td>I1 <code>lw</code></td><td>F</td><td>D</td><td>X</td><td>M</td><td>W</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+                <tr><td>I2 <code>add</code></td><td></td><td>F</td><td>D</td><td>stall</td><td>X</td><td>M</td><td>W</td><td></td><td></td><td></td><td></td></tr>
+                <tr><td>I3 <code>beq</code></td><td></td><td></td><td>F</td><td>stall</td><td>D</td><td>X</td><td>M</td><td>W</td><td></td><td></td><td></td></tr>
+                <tr><td>I4 <code>sub</code></td><td></td><td></td><td></td><td></td><td>F</td><td>D</td><td>flush</td><td></td><td></td><td></td><td></td></tr>
+                <tr><td>I5 <code>or</code></td><td></td><td></td><td></td><td></td><td></td><td>F</td><td>flush</td><td></td><td></td><td></td><td></td></tr>
+                <tr><td>I6 <code>xor</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td>F</td><td>D</td><td>X</td><td>M</td><td>W</td></tr>
+            </table></div>
+            <p>Reasoning: I2 needs <code>$1</code> at the start of its X, but the load produces it at the end of its M (cycle 4), so I2 waits one cycle in D and enters X in cycle 5. I3 is held in F in cycle 4 behind it and reaches D in cycle 5 and X in cycle 6. The branch resolves at the end of cycle 6. I4 (fetched in cycle 5) and I5 (fetched in cycle 6) are on the wrong path and are flushed. Fetch restarts at the target I6 in cycle 7.</p>
+            <p><strong>(b)</strong> I2 gets <code>$1</code> from the WX path: in cycle 5 the load is in W, and its value sits in the M/W register. I3 gets <code>$3</code> from the MX path: in cycle 6 the add is in M, and its result sits in the X/M register while the branch is in X.</p>
+            <p><strong>(c)</strong> The PC and the F/D register hold their values (their write enables are off), so I2 stays in D and I3 is fetched again in cycle 4. A bubble (a no-operation) enters the D/X register, so a NOP occupies X in cycle 4.</p>
+            <p><strong>(d)</strong> The four completed instructions finish in cycle 11, so they take 11 cycles. With no stall or flush, four instructions on five stages take $5 + 4 - 1 = 8$ cycles. The 3 lost cycles are 1 stall (load-use) plus 2 flush cycles (taken branch).</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Forgetting that the stall of I2 also delays I3 and everything behind it. The branch reaches X in cycle 6, not cycle 5, so the wrong-path instructions are fetched in cycles 5 and 6, and the target is fetched in cycle 7.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 5: Multicycle units and a WAW hazard</h4>
+        <p>Use the multicycle pipeline of <a href="#multicycle">this chapter</a>: a fully pipelined FP adder (latency 3, initiation interval 1), a fully pipelined multiplier (latency 6, initiation interval 1, stages M1 to M7) and an unpipelined divider (latency 24, initiation interval 24, execute cycles E1 to E25). In each part, the first instruction listed is fetched in cycle 1, one instruction is fetched per cycle unless it is held up, and decode is the cycle after fetch. Assume no stalls other than those the question asks about.</p>
+        <ol type="a">
+            <li><code>MULD F4,F0,F2</code> is immediately followed by <code>ADDD F6,F4,F8</code>. How many stall cycles does the ADDD suffer? How many if three independent single-cycle instructions are placed between them?</li>
+            <li>Consider <code>DIVD F2,F4,F6</code>, then <code>ADDD F8,F10,F12</code>, then <code>ADDD F2,F14,F16</code>. In which cycle does each instruction write the register file if decode does no WAW check? What is wrong with the final contents of F2, and what does decode do to prevent it?</li>
+            <li>How many cycles after the first operation starts can the fourth of four independent back-to-back <code>ADDD</code> instructions begin, compared with four independent back-to-back <code>DIVD</code> instructions? Explain the difference.</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> MULD: F in cycle 1, D in cycle 2, M1 to M7 in cycles 3 to 9. The ADDD is in D in cycle 3 and needs F4, so it waits and can start A1 only in cycle 10 (forwarding from M7). That is 6 stall cycles (cycles 4 to 9), matching the multiplier's latency of 6. With three independent instructions between them, those instructions fill three of the six cycles, so the ADDD still starts A1 in cycle 10 and only $6 - 3 = 3$ stall cycles remain.</p>
+            <p><strong>(b)</strong> DIVD (I1): D in cycle 2, E1 to E25 in cycles 3 to 27, MEM in 28, write back in cycle 29. First ADDD (I2): A1 to A4 in cycles 4 to 7, write back in cycle 9. Second ADDD (I3): A1 to A4 in cycles 5 to 8, MEM in 9, write back in cycle 10. So I3 writes F2 in cycle 10 and the older DIVD overwrites it in cycle 29. The program says the final F2 should hold I3's value (the later instruction), but the register ends up with the divide result. Decode prevents this by stalling an instruction whose destination register matches that of any instruction still in A1 to A4, M1 to M7 or the divider. Here I3 waits in decode until the divide has left the divider, so I3 writes after I1.</p>
+            <p><strong>(c)</strong> The adder is pipelined (initiation interval 1), so a new ADDD can start every cycle, and the fourth starts 3 cycles after the first. The divider is not pipelined (initiation interval 24), so each divide must start at least 24 cycles after the previous one, and the fourth starts at least $3 \times 24 = 72$ cycles after the first. The extra delay is a structural hazard on the divider, even though the divides share no registers.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Treating the stall in (a) as 6 cycles regardless of the instructions between. Independent instructions that fit in the gap reduce the stall, one cycle each, until the latency is covered. The latency is a distance between the producer and the consumer, not a fixed bubble.</p></div>
+        </details>
+    </div>
+
+    <div class="quiz-problem">
+        <h4>Problem 6: A structural hazard on a shared memory</h4>
+        <p>A designer builds the five-stage pipeline with a single memory port shared by instruction fetch and data access, to save area. The instruction mix is 25% loads, 10% stores and 65% other instructions. The clock period is 1.0 ns. See <a href="#structural">structural hazards</a>.</p>
+        <ol type="a">
+            <li>Which of the three conditions that remove structural hazards does this design violate, and what collides?</li>
+            <li>If the hardware handles each collision by stalling the fetch for one cycle, what is the CPI?</li>
+            <li>Splitting the memory into an I-cache and a D-cache removes the collisions but lengthens the clock period by 10%. Is it worth it? How much could the clock period grow before it stops being worth it?</li>
+            <li>For what fraction of memory instructions would the stall design beat the split design?</li>
+        </ol>
+        <details class="qa"><summary>Show the answer</summary>
+            <p><strong>(a)</strong> Structural hazards cannot occur if every instruction uses each resource at most once, in the same stage, for one cycle. The shared memory is used in F by every instruction and in M by loads and stores, so it is used in two different stages. In the cycle when a load or store is in M, the instruction three behind it is in F, and both need the memory port.</p>
+            <p><strong>(b)</strong> Each load or store costs one lost fetch cycle, so $CPI = 1 + (0.25 + 0.10) \times 1 = 1.35$. Time per instruction is $1.35 \times 1.0 = 1.35$ ns.</p>
+            <p><strong>(c)</strong> The split design has CPI = 1 and a 1.10 ns clock, so its time per instruction is 1.10 ns. The speedup over the shared design is $1.35/1.10 = 1.23$, so it is worth it. It stops being worth it when $1 \times (1 + x) = 1.35$, that is, when the clock period grows by 35%.</p>
+            <p><strong>(d)</strong> With a fraction $m$ of memory instructions, the stall design has time $(1 + m) \times 1.0$ ns. It wins when $1 + m &lt; 1.10$, so $m &lt; 0.10$. Stalling is acceptable for rare events, which is the chapter's rule that a long penalty is fine if it is rare, but loads and stores are far too common (35%) here.</p>
+            <div class="box tip"><span class="box-title">Common mistake</span><p>Comparing only CPI. The split design wins the CPI comparison (1.00 versus 1.35), but if its clock were 40% longer it would lose. The comparison is always CPI $\times$ clock period.</p></div>
+        </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Modern Computer Systems and Architecture - ECE 5755 Notes</title>
+    <meta name="description" content="Complete course notes for Cornell ECE 5755 / CS 5754 (Fall 2026): lectures, labs 1 to 5, CUDA and a cheatsheet.">
+    <link rel="stylesheet" href="course.css">
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Course notes &middot; Cornell ECE 5755 / CS 5754 &middot; Fall 2026</div>
+    <h1>Modern Computer Systems and Architecture</h1>
+    <p class="lede">My notes for Cornell's graduate computer architecture course, written to be complete enough to learn from without the slides: nine chapters covering all the lectures, a chapter on the five programming labs and the in-class CUDA exercise, and a short cheatsheet.</p>
+    <div class="toc" id="toc"></div>
+
+    <h2 id="about">About the course</h2>
+    <p>For about four decades, software got faster for free: transistors shrank, clock rates rose, and each new processor ran old code faster. That stopped in the mid-2000s, when Dennard scaling ended and power, not transistor count, became the limit. Single-thread performance, which had grown about 52% per year, slowed to a crawl, while the demand for computation (most visibly from large machine-learning models, which have grown roughly tenfold per year) kept rising. The course is about how architects responded: by exploiting parallelism at every level, by building memory systems that hide an ever-growing gap between processor and DRAM speed, and by specializing hardware for the workloads that matter.</p>
+    <p>The lectures run from the bottom of a single core to a whole datacenter. They start with how to measure performance and what an instruction set promises, then build a pipelined processor and make it faster with branch prediction, speculation and out-of-order execution. The middle of the course is the memory system: caches, virtual memory and DRAM. The last part is parallel hardware: multicores and their interconnects, cache coherence, memory consistency and synchronization, GPUs, domain-specific accelerators such as the TPU, and warehouse-scale computers.</p>
+    <p>The labs make all of this concrete. Over five assignments you build a small library of machine-learning kernels in C (convolution, matrix multiplication, attention), profile each one on a Xeon server with Intel's top-down method, and then optimize it with loop transformations, tiling, sparsity, threads and SIMD, ending with a complete GPT-2 forward pass. An in-class exercise adds CUDA kernels for an array library on a GPU.</p>
+
+    <h2 id="chapters">Chapters</h2>
+    <div class="chapters">
+        <a class="card" href="01-foundations.html"><div class="card-num">Chapter 1 &middot; Lectures 1-2</div><div class="card-title">Trends, ISAs and performance</div><div class="card-desc">Moore's law and the end of Dennard scaling, the Iron Law, speedup and means, Amdahl's law, instruction set design, RISC vs CISC.</div></a>
+        <a class="card" href="02-pipelining.html"><div class="card-num">Chapter 2 &middot; Lectures 3-4</div><div class="card-title">Processors and pipelining</div><div class="card-desc">Single-cycle datapath, the five-stage pipeline, structural, data and control hazards, forwarding, stalls and multicycle units.</div></a>
+        <a class="card" href="03-ilp.html"><div class="card-num">Chapter 3 &middot; Lectures 6-8</div><div class="card-title">Branch prediction, speculation and out-of-order</div><div class="card-desc">From 2-bit counters to tournament predictors, Spectre, the scoreboard, Tomasulo's algorithm and top-down analysis.</div></a>
+        <a class="card" href="04-caches.html"><div class="card-num">Chapter 4 &middot; Lectures 8-11</div><div class="card-title">Memory hierarchy and caches</div><div class="card-desc">The memory wall, locality, cache organization and address breakdown, associativity, replacement, write policies, AMAT.</div></a>
+        <a class="card" href="05-vm-dram.html"><div class="card-num">Chapter 5 &middot; Lectures 11-13</div><div class="card-title">Virtual memory and DRAM</div><div class="card-desc">Page tables and walks, TLBs and huge pages, VIPT caches, DRAM timing and organization, bandwidth, HBM and CXL.</div></a>
+        <a class="card" href="06-multicore.html"><div class="card-num">Chapter 6 &middot; Lectures 13-14</div><div class="card-title">Parallelism, multicore and interconnects</div><div class="card-desc">Limits of superscalar, Amdahl at scale, Flynn's taxonomy, SIMD, UMA vs NUMA, network topologies.</div></a>
+        <a class="card" href="07-coherence-consistency.html"><div class="card-num">Chapter 7 &middot; Lectures 14-18</div><div class="card-title">Coherence, consistency and synchronization</div><div class="card-desc">Snooping and directory protocols (MSI, MESI, MOESI), real coherent systems, SC, TSO and weak models, fences, locks.</div></a>
+        <a class="card" href="08-gpus-cuda.html"><div class="card-num">Chapter 8 &middot; Lectures 18-19</div><div class="card-title">GPUs and CUDA</div><div class="card-desc">The CUDA model, SIMT and warps, the SM, divergence, coalescing, shared-memory tiling, occupancy, roofline, modern GPUs.</div></a>
+        <a class="card" href="09-accelerators-datacenters.html"><div class="card-num">Chapter 9 &middot; Lectures 20-21</div><div class="card-title">Accelerators and datacenters</div><div class="card-desc">The cost of programmability, FPGAs and ASICs, the TPU, PUE and TCO, tail latency at scale, failures, the datacenter tax.</div></a>
+        <a class="card" href="labs.html"><div class="card-num">Practice</div><div class="card-title">Labs 1 to 5 and CUDA</div><div class="card-desc">ML kernels in C profiled with top-down analysis: loop order and tiling, sparse matmul, threads, and an optimized GPT-2.</div></a>
+        <a class="card" href="cheatsheet.html"><div class="card-num">Practice</div><div class="card-title">Cheatsheet</div><div class="card-desc">Every formula, rule of thumb and number worth memorizing, one line each.</div></a>
+    </div>
+
+    <h2 id="lecture-map">Lecture map</h2>
+    <p>The chapters follow the lectures, but several lectures repeat or continue material from the one before, so a chapter usually merges two or three of them. This table shows where each lecture's material ended up.</p>
+    <div class="table-wrap"><table>
+        <tr><th>Lecture</th><th>Topic</th><th>Chapter</th></tr>
+        <tr><td>1</td><td>Introduction: trends, power, the golden age of architecture</td><td><a href="01-foundations.html">1</a></td></tr>
+        <tr><td>2</td><td>Performance metrics and instruction set architectures</td><td><a href="01-foundations.html">1</a></td></tr>
+        <tr><td>3</td><td>Single-cycle processors and pipelining</td><td><a href="02-pipelining.html">2</a></td></tr>
+        <tr><td>4</td><td>Pipeline hazards, forwarding, branches</td><td><a href="02-pipelining.html">2</a>, <a href="03-ilp.html">3</a></td></tr>
+        <tr><td>6</td><td>Branch prediction and speculation</td><td><a href="03-ilp.html">3</a></td></tr>
+        <tr><td>7</td><td>Out-of-order execution: scoreboard and Tomasulo</td><td><a href="03-ilp.html">3</a></td></tr>
+        <tr><td>8</td><td>Top-down analysis, the memory wall, cache basics</td><td><a href="03-ilp.html">3</a>, <a href="04-caches.html">4</a></td></tr>
+        <tr><td>9</td><td>Memory hierarchy: locality, direct-mapped caches, misses</td><td><a href="04-caches.html">4</a></td></tr>
+        <tr><td>10</td><td>Associativity, replacement, write policies, multilevel caches</td><td><a href="04-caches.html">4</a></td></tr>
+        <tr><td>11</td><td>Cache design in modern chips, virtual memory, DRAM</td><td><a href="04-caches.html">4</a>, <a href="05-vm-dram.html">5</a></td></tr>
+        <tr><td>12</td><td>Virtual memory in depth, DRAM</td><td><a href="05-vm-dram.html">5</a></td></tr>
+        <tr><td>13</td><td>DRAM systems and bandwidth; introduction to parallelism</td><td><a href="05-vm-dram.html">5</a>, <a href="06-multicore.html">6</a></td></tr>
+        <tr><td>14</td><td>Multicore, networks, the coherence problem</td><td><a href="06-multicore.html">6</a>, <a href="07-coherence-consistency.html">7</a></td></tr>
+        <tr><td>15</td><td>Cache coherence: snooping and directory protocols</td><td><a href="07-coherence-consistency.html">7</a></td></tr>
+        <tr><td>16</td><td>Coherence in real systems and accelerators</td><td><a href="07-coherence-consistency.html">7</a></td></tr>
+        <tr><td>17</td><td>Memory consistency models</td><td><a href="07-coherence-consistency.html">7</a></td></tr>
+        <tr><td>18</td><td>Synchronization; GPUs and the CUDA model</td><td><a href="07-coherence-consistency.html">7</a>, <a href="08-gpus-cuda.html">8</a></td></tr>
+        <tr><td>19</td><td>GPU architecture and modern GPUs</td><td><a href="08-gpus-cuda.html">8</a></td></tr>
+        <tr><td>20</td><td>Heterogeneous computing and accelerators</td><td><a href="09-accelerators-datacenters.html">9</a></td></tr>
+        <tr><td>21</td><td>Warehouse-scale computers</td><td><a href="09-accelerators-datacenters.html">9</a></td></tr>
+    </table></div>
+    <p>The slide set skips from Lecture 4 to Lecture 6.</p>
+
+    <h2 id="how-to-use">How to use these notes</h2>
+    <p>Each chapter opens with a short overview and ends with a summary and two kinds of practice. The first is a set of short questions with worked answers, many modeled on the numeric examples from lecture. The second, under the heading "Quiz-style problems", has multi-part problems in the format of the course's short quizzes: calculations with the method shown, trace tables to fill in (cache contents, predictor states, coherence states), and questions that ask you to explain a result and propose a change. Each statement is visible and the answer is hidden until you open it, so you can try the problem on paper first. Worked examples, key ideas and exam tips are set off in colored boxes, and purple boxes point to the lab where an idea showed up in practice. If you are reviewing for an exam, the <a href="cheatsheet.html">cheatsheet</a> collects the formulas and numbers in one place and links back to the full explanations.</p>
+    <p>The notes are written from the lecture slides and my own lab work. All diagrams are redrawn. Numbers follow the slides; where a slide contained a slip (a mislabeled figure or an inconsistent number), the notes give the corrected version and say so. The lab chapter describes the approach and results of each assignment with short code excerpts rather than full solutions.</p>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

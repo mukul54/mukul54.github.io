@@ -1,0 +1,1184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Parallelism, multicore and interconnects - ECE 5755 Notes</title>
+    <meta name="description" content="Why processors went multicore, Amdahl's law, Flynn's taxonomy, SIMD and AVX, UMA and NUMA, interconnection networks from on-chip meshes to datacenter fabrics, and the coherence problem.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 6 &middot; Lectures 13 and 14</div>
+    <h1>Parallelism, multicore and interconnects</h1>
+    <p class="lede">Up to now the course has tried to run one instruction stream as fast as possible. This chapter covers what happens when that stops paying off: chips spend their transistors on more instruction streams (multicore) and on more data per instruction (SIMD). It then looks at how processors and memories are connected, from on-chip meshes to datacenter networks, and ends with the problem that shared data creates, which Chapter 7 solves.</p>
+    <div class="toc" id="toc"></div>
+
+    <!-- ============================================================ -->
+    <h2 id="limits">The limits of one instruction stream</h2>
+
+    <p>The earlier chapters built up a single core: a pipeline (<a href="02-pipelining.html">Chapter 2</a>), branch prediction, speculation and out-of-order execution (<a href="03-ilp.html">Chapter 3</a>), and a memory hierarchy of caches, TLBs and DRAM (<a href="04-caches.html">Chapter 4</a> and <a href="05-vm-dram.html">Chapter 5</a>). All of that had one goal: execute one instruction stream as fast as possible. A simple processor has a fetch/decode unit, an ALU (execution unit), and an <strong>execution context</strong>, which holds the architectural state of one thread (its registers). Those sit next to L1 instruction and data caches, an L2 cache and a memory controller.</p>
+
+    <h3 id="scalar-limit">The scalar pipeline limit</h3>
+    <p>The pipelines studied so far are <strong>scalar</strong>: each pipeline stage holds at most one instruction, helped by control speculation and bypassing. The best a scalar pipeline can do is complete one instruction per cycle, so its performance limit is $\text{CPI} = \text{IPC} = 1$. In practice it never reaches that limit, because hazards cause stalls. Making the pipeline deeper ("super-pipelining") gives diminishing returns, since more stages mean more hazards and more per-stage latch overhead.</p>
+
+    <h3 id="superscalar">Superscalar execution and what it costs</h3>
+    <p>The next step is <strong>superscalar execution</strong>: the processor automatically finds independent instructions in a single instruction sequence and executes them in parallel on multiple execution units. A superscalar core has several fetch/decode units and several ALUs under out-of-order control logic, but still only one execution context, because there is still only one instruction stream. The parallelism it exploits is <strong>instruction-level parallelism (ILP)</strong>.</p>
+
+    <p>A typical <strong>dual-issue</strong> pipeline fetches an entire 16-byte or 32-byte instruction-cache block each cycle. With 4-byte fixed-length instructions, that is 4 to 8 instructions, and the front end predicts one branch per cycle. Decode happens in parallel, so the decoder must check for conflicts between the instructions it is about to issue together. If the output of instruction I1 is an input to I2, they cannot issue in the same cycle. Other stalls, such as the load-use delay, still apply.</p>
+
+    <p>Doubling the issue width adds real hardware. The register file needs more ports, which costs area, latency, power and complexity. Extra execution units are cheap if they are simple adders, but the bypass paths that forward results between them are expensive. For memory, one load per cycle (stalling at decode if two loads arrive together) is probably acceptable for dual issue. The alternative is a second read port on the data cache, which again costs area, latency, power and complexity.</p>
+
+    <p>Going wider makes every one of these problems worse. On the front end, wide fetch needs multiple instructions per cycle (modest designs) or multiple branch predictions per cycle and a trace cache (aggressive designs). Wide decode means replicated decoders. Wide issue means deciding which instructions can proceed together. Not every combination is possible, and the stall logic grows as $N^2$ for an $N$-wide machine because each instruction must be checked against every other. Every register read needs its own port with its own address and data wires. On the back end, execution needs replicated arithmetic units and multiple cache ports, writeback needs one write port per instruction that writes a register, and the bypass network grows with both width and pipeline depth.</p>
+
+    <div class="table-wrap"><table>
+        <caption>How superscalar structures scale with issue width $N$ ($P$ is the depth of the execute pipeline).</caption>
+        <tr><th>Structure</th><th>Cost for an $N$-wide machine</th><th>Example: 4-wide</th></tr>
+        <tr><td>Register-file read ports</td><td>$2N$ (two source operands per instruction)</td><td>8 read ports</td></tr>
+        <tr><td>Register-file write ports</td><td>$N$</td><td>4 write ports</td></tr>
+        <tr><td>Issue and stall dependence checks</td><td>$O(N^2)$</td><td>16 pairs, versus 4 for 2-wide</td></tr>
+        <tr><td>Bypass network</td><td>$O(N^2 \cdot P)$</td><td>grows with depth too</td></tr>
+    </table></div>
+
+    <p>Even if the hardware were free, a deeper limit remains: the amount of ILP in the program. The hardware can only overlap instructions that are actually independent, and the compiler has to schedule code to expose that parallelism. Real programs do not have enough of it to keep a very wide machine busy.</p>
+
+    <h3 id="pre-multicore">How transistors were spent before multicore</h3>
+    <p>Before the multicore era, the majority of a chip's transistors went into making a single instruction stream fast. A pre-multicore processor had two fetch/decode units and two ALUs, but most of its area went to out-of-order control logic, a sophisticated branch predictor, a memory prefetcher and a large data cache. Each new process generation meant more transistors, and they were spent on a larger cache, smarter out-of-order logic and a smarter branch predictor. Because of the limits above, those investments returned less and less single-thread performance.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 260" width="740" role="img" aria-label="Three ways to spend transistors: one big core, two simple cores, one SIMD core">
+        <!-- panel a -->
+        <rect x="4" y="4" width="236" height="252" fill="#fafafa" stroke="#888" stroke-width="1"/>
+        <text x="122" y="24" text-anchor="middle" font-size="13" font-weight="600" fill="#333">(a) One big core</text>
+        <rect x="14" y="36" width="66" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="47" y="50" text-anchor="middle" font-size="12" fill="#333">Fetch/</text>
+        <text x="47" y="64" text-anchor="middle" font-size="12" fill="#333">Decode</text>
+        <rect x="86" y="36" width="66" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="119" y="50" text-anchor="middle" font-size="12" fill="#333">Fetch/</text>
+        <text x="119" y="64" text-anchor="middle" font-size="12" fill="#333">Decode</text>
+        <rect x="14" y="78" width="66" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="47" y="95" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="86" y="78" width="66" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="119" y="95" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="14" y="112" width="138" height="44" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="83" y="131" text-anchor="middle" font-size="12" fill="#333">Execution</text>
+        <text x="83" y="146" text-anchor="middle" font-size="12" fill="#333">context</text>
+        <rect x="160" y="36" width="72" height="30" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="196" y="55" text-anchor="middle" font-size="12" fill="#333">OoO logic</text>
+        <rect x="160" y="72" width="72" height="30" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="196" y="91" text-anchor="middle" font-size="12" fill="#333">Predictor</text>
+        <rect x="160" y="108" width="72" height="30" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="196" y="127" text-anchor="middle" font-size="12" fill="#333">Prefetcher</text>
+        <rect x="14" y="166" width="218" height="46" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="123" y="194" text-anchor="middle" font-size="12" fill="#333">Large data cache</text>
+        <text x="122" y="240" text-anchor="middle" font-size="12" fill="#333">Make one stream fast</text>
+        <!-- panel b -->
+        <rect x="252" y="4" width="236" height="252" fill="#fafafa" stroke="#888" stroke-width="1"/>
+        <text x="370" y="24" text-anchor="middle" font-size="13" font-weight="600" fill="#333">(b) Two simple cores</text>
+        <rect x="262" y="34" width="102" height="150" fill="#fff" stroke="#555" stroke-width="1.5"/>
+        <rect x="270" y="42" width="86" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="313" y="56" text-anchor="middle" font-size="12" fill="#333">Fetch/</text>
+        <text x="313" y="70" text-anchor="middle" font-size="12" fill="#333">Decode</text>
+        <rect x="270" y="84" width="86" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="313" y="101" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="270" y="118" width="86" height="56" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="313" y="142" text-anchor="middle" font-size="12" fill="#333">Execution</text>
+        <text x="313" y="157" text-anchor="middle" font-size="12" fill="#333">context</text>
+        <rect x="376" y="34" width="102" height="150" fill="#fff" stroke="#555" stroke-width="1.5"/>
+        <rect x="384" y="42" width="86" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="427" y="56" text-anchor="middle" font-size="12" fill="#333">Fetch/</text>
+        <text x="427" y="70" text-anchor="middle" font-size="12" fill="#333">Decode</text>
+        <rect x="384" y="84" width="86" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="427" y="101" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="384" y="118" width="86" height="56" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="427" y="142" text-anchor="middle" font-size="12" fill="#333">Execution</text>
+        <text x="427" y="157" text-anchor="middle" font-size="12" fill="#333">context</text>
+        <text x="370" y="208" text-anchor="middle" font-size="12" fill="#333">2 × 0.75 = 1.5× throughput</text>
+        <text x="370" y="240" text-anchor="middle" font-size="12" fill="#333">More instruction streams (MIMD)</text>
+        <!-- panel c -->
+        <rect x="500" y="4" width="236" height="252" fill="#fafafa" stroke="#888" stroke-width="1"/>
+        <text x="618" y="24" text-anchor="middle" font-size="13" font-weight="600" fill="#333">(c) One SIMD core</text>
+        <rect x="510" y="36" width="218" height="30" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="619" y="55" text-anchor="middle" font-size="12" fill="#333">Fetch/Decode</text>
+        <rect x="510" y="76" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="567" y="76" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="624" y="76" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="681" y="76" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="510" y="110" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="567" y="110" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="624" y="110" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <rect x="681" y="110" width="48" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="534" y="93" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="591" y="93" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="648" y="93" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="705" y="93" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="534" y="127" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="591" y="127" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="648" y="127" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <text x="705" y="127" text-anchor="middle" font-size="12" fill="#333">ALU</text>
+        <rect x="510" y="146" width="218" height="38" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="619" y="170" text-anchor="middle" font-size="12" fill="#333">Execution context</text>
+        <text x="618" y="208" text-anchor="middle" font-size="12" fill="#333">One instruction, 8 lanes</text>
+        <text x="618" y="240" text-anchor="middle" font-size="12" fill="#333">More data per instruction (SIMD)</text>
+      </svg>
+      <figcaption>Figure 1. Three ways to spend a transistor budget. (a) The pre-multicore approach: one core whose extra transistors go to out-of-order logic, prediction, prefetching and cache. (b) Several simpler cores, each with its own instruction stream. (c) One instruction stream driving many ALUs at once.</figcaption>
+    </figure>
+
+    <h3 id="sources">Where the parallelism comes from</h3>
+    <p>Parallel hardware is only useful if software has independent work to give it, and the source of that work has changed over the decades. In the 1980s and 1990s it was <strong>scientific simulation</strong>: regular loops over large arrays (FFTs, weather, fluid dynamics) with data tightly shared between parts of the computation. Auto-parallelizing compilers and vector units exploited this <strong>data-level parallelism</strong>. In the 2000s and 2010s it was <strong>servers</strong>: many independent requests (web serving, databases) that could run on different cores as <strong>thread-level parallelism</strong>, with little sharing between requests and a large memory footprint. Today it is <strong>AI</strong>. Dense matrix multiplication is data-level parallelism in the extreme, mapped onto SIMD lanes and tensor cores. Training spans thousands of GPUs, inference batches many requests together, and both are bounded by memory bandwidth. The common thread across all three eras is to find independent work and then feed it with data.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="amdahl">Amdahl's law</h2>
+
+    <p>Before adding cores, it helps to know how much they can possibly help. <strong>Amdahl's law</strong> answers this for any enhancement that speeds up only part of a program. Suppose a fraction $F$ of the original execution time can be enhanced, and that part runs $S$ times faster. The rest is unchanged. Then</p>
+
+    $$\text{Execution time}_{\text{new}} = \text{Execution time}_{\text{old}} \times \left( (1 - F) + \frac{F}{S} \right)$$
+
+    <p>and the overall speedup is the reciprocal of the bracketed factor:</p>
+
+    $$\text{Speedup}_{\text{overall}} = \frac{\text{Execution time}_{\text{old}}}{\text{Execution time}_{\text{new}}} = \frac{1}{(1-F) + \dfrac{F}{S}}$$
+
+    <p>For parallel processing, $F$ is the fraction of the work that can run in parallel, and running it on $N$ cores makes it $N$ times faster ($S = N$). The remaining $1-F$ is the serial fraction, which runs on one core no matter how many are available:</p>
+
+    $$\text{Speedup}(N) = \frac{1}{(1-F) + \dfrac{F}{N}}, \qquad \lim_{N\to\infty} \text{Speedup}(N) = \frac{1}{1-F}$$
+
+    <p>The limit is the important part. As $N$ grows, the parallel term $F/N$ shrinks toward zero, and the time left is the serial part alone. A program that is 5% serial can never run more than $1/0.05 = 20$ times faster, however many cores it is given. A related measure is <strong>parallel efficiency</strong>, the speedup per core:</p>
+
+    $$E(N) = \frac{\text{Speedup}(N)}{N}$$
+
+    <p>An efficiency of 100% means every core does useful work all the time. Amdahl's law says efficiency falls as $N$ grows whenever there is any serial fraction at all.</p>
+
+    <div class="box example"><span class="box-title">Worked example: 80× speedup on 100 processors</span>
+        <p>What parallel fraction is needed to reach a speedup of 80 with 100 processors?</p>
+        <ol>
+            <li>Set up Amdahl's law with $N = 100$ and Speedup = 80: $\dfrac{1}{80} = \dfrac{F}{100} + (1 - F)$.</li>
+            <li>The left side is $0.0125$. The right side simplifies to $1 - 0.99F$.</li>
+            <li>So $0.99F = 1 - 0.0125 = 0.9875$, giving $F = 0.9875 / 0.99 = 0.99747 \approx 0.9975$.</li>
+        </ol>
+        <p>Only 0.25% of the work can be serial. Even a tiny serial fraction quickly wastes a large machine.</p>
+    </div>
+
+    <p>Rearranging Amdahl's law gives the parallel fraction implied by a measured speedup $S$ on $N$ cores, which is handy for problems like the one above:</p>
+
+    $$F = \frac{1 - 1/S}{1 - 1/N}$$
+
+    <p>For $S = 80$ and $N = 100$, this gives $0.9875 / 0.99 = 0.9975$, as before.</p>
+
+    <div class="box example"><span class="box-title">Worked example: Amdahl on a 192-core chip</span>
+        <p>A program is 5% serial (one thread) and 95% perfectly parallel. It runs on an AMD EPYC 9965 with 192 cores. What speedup does it get, and what is the limit with infinitely many cores? What if the serial part were only 1%?</p>
+        <div class="table-wrap"><table>
+            <tr><th>Case</th><th>Calculation</th><th class="num">Speedup</th><th class="num">Efficiency</th></tr>
+            <tr><td>5% serial, 192&nbsp;cores</td><td>$1 / (0.05 + 0.95/192) = 1/0.054948$</td><td class="num">18.2×</td><td class="num">9%</td></tr>
+            <tr><td>5% serial, ∞ cores</td><td>$1 / 0.05$</td><td class="num">20×</td><td class="num">(the ceiling)</td></tr>
+            <tr><td>1% serial, 192&nbsp;cores</td><td>$1 / (0.01 + 0.99/192) = 1/0.015156$</td><td class="num">66×</td><td class="num">34%</td></tr>
+        </table></div>
+        <p>The efficiencies are $18.2/192 = 9.5\%$ (which the lecture rounds to 9%) and $66/192 = 34\%$. With 5% serial code, 192 cores deliver less than a tenth of their potential, and the result is already within 10% of the 20× ceiling. Cutting the serial part from 5% to 1% more than triples the speedup on the same hardware.</p>
+    </div>
+
+    <div class="box key"><span class="box-title">Key idea</span><p>Speedup is bounded by the serial fraction, not by the core count. Shrinking the serial part is worth more than adding cores. Single-thread speed, memory latency and synchronization stay on the critical path of the serial part, which is why the rest of the course keeps returning to them. For example, if the serial part is a pointer chase bound by DRAM latency, neither more cores nor more bandwidth helps it.</p></div>
+
+    <figure>
+      <svg viewBox="0 0 720 380" width="720" role="img" aria-label="Amdahl speedup versus number of cores for serial fractions of 1, 5, 10 and 25 percent">
+      <line x1="80.0" y1="30" x2="80.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="80.0" y="338" text-anchor="middle" font-size="12" fill="#333">1</text>
+      <line x1="132.0" y1="30" x2="132.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <line x1="184.0" y1="30" x2="184.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="184.0" y="338" text-anchor="middle" font-size="12" fill="#333">4</text>
+      <line x1="236.0" y1="30" x2="236.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <line x1="288.0" y1="30" x2="288.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="288.0" y="338" text-anchor="middle" font-size="12" fill="#333">16</text>
+      <line x1="340.0" y1="30" x2="340.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <line x1="392.0" y1="30" x2="392.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="392.0" y="338" text-anchor="middle" font-size="12" fill="#333">64</text>
+      <line x1="444.0" y1="30" x2="444.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <line x1="496.0" y1="30" x2="496.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="496.0" y="338" text-anchor="middle" font-size="12" fill="#333">256</text>
+      <line x1="548.0" y1="30" x2="548.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <line x1="600.0" y1="30" x2="600.0" y2="320" stroke="#eee" stroke-width="1"/>
+      <text x="600.0" y="338" text-anchor="middle" font-size="12" fill="#333">1024</text>
+      <line x1="80" y1="320.0" x2="600" y2="320.0" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="324.0" text-anchor="end" font-size="12" fill="#333">1</text>
+      <line x1="80" y1="278.6" x2="600" y2="278.6" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="282.6" text-anchor="end" font-size="12" fill="#333">2</text>
+      <line x1="80" y1="237.1" x2="600" y2="237.1" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="241.1" text-anchor="end" font-size="12" fill="#333">4</text>
+      <line x1="80" y1="195.7" x2="600" y2="195.7" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="199.7" text-anchor="end" font-size="12" fill="#333">8</text>
+      <line x1="80" y1="154.3" x2="600" y2="154.3" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="158.3" text-anchor="end" font-size="12" fill="#333">16</text>
+      <line x1="80" y1="112.9" x2="600" y2="112.9" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="116.9" text-anchor="end" font-size="12" fill="#333">32</text>
+      <line x1="80" y1="71.4" x2="600" y2="71.4" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="75.4" text-anchor="end" font-size="12" fill="#333">64</text>
+      <line x1="80" y1="30.0" x2="600" y2="30.0" stroke="#eee" stroke-width="1"/>
+      <text x="72" y="34.0" text-anchor="end" font-size="12" fill="#333">128</text>
+      <rect x="80" y="30" width="520" height="290" fill="none" stroke="#555" stroke-width="1.5"/>
+      <text x="340.0" y="362" text-anchor="middle" font-size="13" fill="#333">Number of cores N (log scale)</text>
+      <text x="24" y="175.0" text-anchor="middle" font-size="13" fill="#333" transform="rotate(-90 24 175.0)">Speedup (log scale)</text>
+      <line x1="474.4" y1="30" x2="474.4" y2="320" stroke="#888" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <text x="478.4" y="312" font-size="12" fill="#666">N = 192</text>
+      <line x1="80.0" y1="320.0" x2="444.0" y2="30.0" stroke="#888" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <text x="330.0" y="112.9" text-anchor="end" font-size="12" fill="#666">ideal (S = N)</text>
+      <polyline points="80.0,320.0 82.6,317.9 85.2,315.9 87.8,313.9 90.4,311.8 93.0,309.8 95.6,307.7 98.2,305.7 100.8,303.6 103.4,301.6 106.0,299.5 108.6,297.5 111.2,295.5 113.8,293.4 116.4,291.4 119.0,289.3 121.6,287.3 124.2,285.3 126.8,283.2 129.4,281.2 132.0,279.2 134.6,277.1 137.2,275.1 139.8,273.1 142.4,271.1 145.0,269.0 147.6,267.0 150.2,265.0 152.8,263.0 155.4,261.0 158.0,258.9 160.6,256.9 163.2,254.9 165.8,252.9 168.4,250.9 171.0,248.9 173.6,246.9 176.2,244.9 178.8,242.9 181.4,240.9 184.0,238.9 186.6,236.9 189.2,234.9 191.8,232.9 194.4,231.0 197.0,229.0 199.6,227.0 202.2,225.0 204.8,223.1 207.4,221.1 210.0,219.1 212.6,217.2 215.2,215.2 217.8,213.3 220.4,211.3 223.0,209.4 225.6,207.5 228.2,205.5 230.8,203.6 233.4,201.7 236.0,199.8 238.6,197.8 241.2,195.9 243.8,194.0 246.4,192.1 249.0,190.2 251.6,188.4 254.2,186.5 256.8,184.6 259.4,182.7 262.0,180.9 264.6,179.0 267.2,177.2 269.8,175.3 272.4,173.5 275.0,171.7 277.6,169.8 280.2,168.0 282.8,166.2 285.4,164.4 288.0,162.6 290.6,160.9 293.2,159.1 295.8,157.3 298.4,155.6 301.0,153.8 303.6,152.1 306.2,150.4 308.8,148.7 311.4,147.0 314.0,145.3 316.6,143.6 319.2,141.9 321.8,140.3 324.4,138.6 327.0,137.0 329.6,135.4 332.2,133.8 334.8,132.2 337.4,130.6 340.0,129.0 342.6,127.4 345.2,125.9 347.8,124.4 350.4,122.8 353.0,121.3 355.6,119.9 358.2,118.4 360.8,116.9 363.4,115.5 366.0,114.0 368.6,112.6 371.2,111.2 373.8,109.8 376.4,108.5 379.0,107.1 381.6,105.8 384.2,104.5 386.8,103.2 389.4,101.9 392.0,100.6 394.6,99.4 397.2,98.1 399.8,96.9 402.4,95.7 405.0,94.6 407.6,93.4 410.2,92.2 412.8,91.1 415.4,90.0 418.0,88.9 420.6,87.8 423.2,86.8 425.8,85.8 428.4,84.7 431.0,83.7 433.6,82.8 436.2,81.8 438.8,80.8 441.4,79.9 444.0,79.0 446.6,78.1 449.2,77.2 451.8,76.4 454.4,75.5 457.0,74.7 459.6,73.9 462.2,73.1 464.8,72.3 467.4,71.6 470.0,70.8 472.6,70.1 475.2,69.4 477.8,68.7 480.4,68.0 483.0,67.4 485.6,66.7 488.2,66.1 490.8,65.5 493.4,64.9 496.0,64.3 498.6,63.7 501.2,63.2 503.8,62.6 506.4,62.1 509.0,61.6 511.6,61.1 514.2,60.6 516.8,60.1 519.4,59.7 522.0,59.2 524.6,58.8 527.2,58.3 529.8,57.9 532.4,57.5 535.0,57.1 537.6,56.7 540.2,56.4 542.8,56.0 545.4,55.7 548.0,55.3 550.6,55.0 553.2,54.7 555.8,54.4 558.4,54.1 561.0,53.8 563.6,53.5 566.2,53.2 568.8,52.9 571.4,52.7 574.0,52.4 576.6,52.2 579.2,51.9 581.8,51.7 584.4,51.5 587.0,51.3 589.6,51.0 592.2,50.8 594.8,50.6 597.4,50.5 600.0,50.3" fill="none" stroke="#2a5db0" stroke-width="2.2"/>
+      <text x="606" y="54.3" font-size="12" fill="#2a5db0">1% serial</text>
+      <text x="606" y="69.3" font-size="12" fill="#2a5db0">(max 100×)</text>
+      <polyline points="80.0,320.0 82.6,318.0 85.2,316.1 87.8,314.1 90.4,312.2 93.0,310.2 95.6,308.3 98.2,306.3 100.8,304.4 103.4,302.4 106.0,300.5 108.6,298.6 111.2,296.7 113.8,294.7 116.4,292.8 119.0,290.9 121.6,289.0 124.2,287.1 126.8,285.2 129.4,283.4 132.0,281.5 134.6,279.6 137.2,277.8 139.8,275.9 142.4,274.0 145.0,272.2 147.6,270.4 150.2,268.5 152.8,266.7 155.4,264.9 158.0,263.1 160.6,261.3 163.2,259.5 165.8,257.7 168.4,255.9 171.0,254.2 173.6,252.4 176.2,250.7 178.8,248.9 181.4,247.2 184.0,245.5 186.6,243.8 189.2,242.1 191.8,240.4 194.4,238.7 197.0,237.1 199.6,235.4 202.2,233.8 204.8,232.2 207.4,230.5 210.0,228.9 212.6,227.3 215.2,225.8 217.8,224.2 220.4,222.7 223.0,221.1 225.6,219.6 228.2,218.1 230.8,216.6 233.4,215.1 236.0,213.7 238.6,212.2 241.2,210.8 243.8,209.3 246.4,207.9 249.0,206.6 251.6,205.2 254.2,203.8 256.8,202.5 259.4,201.2 262.0,199.9 264.6,198.6 267.2,197.3 269.8,196.0 272.4,194.8 275.0,193.6 277.6,192.4 280.2,191.2 282.8,190.0 285.4,188.9 288.0,187.7 290.6,186.6 293.2,185.5 295.8,184.4 298.4,183.4 301.0,182.3 303.6,181.3 306.2,180.3 308.8,179.3 311.4,178.3 314.0,177.4 316.6,176.4 319.2,175.5 321.8,174.6 324.4,173.7 327.0,172.9 329.6,172.0 332.2,171.2 334.8,170.4 337.4,169.6 340.0,168.8 342.6,168.0 345.2,167.3 347.8,166.6 350.4,165.9 353.0,165.2 355.6,164.5 358.2,163.8 360.8,163.2 363.4,162.5 366.0,161.9 368.6,161.3 371.2,160.7 373.8,160.1 376.4,159.6 379.0,159.0 381.6,158.5 384.2,158.0 386.8,157.5 389.4,157.0 392.0,156.5 394.6,156.0 397.2,155.6 399.8,155.1 402.4,154.7 405.0,154.3 407.6,153.9 410.2,153.5 412.8,153.1 415.4,152.7 418.0,152.3 420.6,152.0 423.2,151.6 425.8,151.3 428.4,151.0 431.0,150.7 433.6,150.4 436.2,150.1 438.8,149.8 441.4,149.5 444.0,149.2 446.6,149.0 449.2,148.7 451.8,148.5 454.4,148.2 457.0,148.0 459.6,147.8 462.2,147.5 464.8,147.3 467.4,147.1 470.0,146.9 472.6,146.7 475.2,146.5 477.8,146.4 480.4,146.2 483.0,146.0 485.6,145.8 488.2,145.7 490.8,145.5 493.4,145.4 496.0,145.2 498.6,145.1 501.2,145.0 503.8,144.8 506.4,144.7 509.0,144.6 511.6,144.4 514.2,144.3 516.8,144.2 519.4,144.1 522.0,144.0 524.6,143.9 527.2,143.8 529.8,143.7 532.4,143.6 535.0,143.5 537.6,143.4 540.2,143.4 542.8,143.3 545.4,143.2 548.0,143.1 550.6,143.1 553.2,143.0 555.8,142.9 558.4,142.8 561.0,142.8 563.6,142.7 566.2,142.7 568.8,142.6 571.4,142.6 574.0,142.5 576.6,142.4 579.2,142.4 581.8,142.3 584.4,142.3 587.0,142.3 589.6,142.2 592.2,142.2 594.8,142.1 597.4,142.1 600.0,142.0" fill="none" stroke="#5c8a3a" stroke-width="2.2"/>
+      <text x="606" y="146.0" font-size="12" fill="#5c8a3a">5% serial</text>
+      <text x="606" y="161.0" font-size="12" fill="#5c8a3a">(max 20×)</text>
+      <polyline points="80.0,320.0 82.6,318.1 85.2,316.3 87.8,314.4 90.4,312.6 93.0,310.8 95.6,308.9 98.2,307.1 100.8,305.3 103.4,303.5 106.0,301.7 108.6,299.9 111.2,298.1 113.8,296.4 116.4,294.6 119.0,292.9 121.6,291.1 124.2,289.4 126.8,287.7 129.4,286.0 132.0,284.3 134.6,282.6 137.2,280.9 139.8,279.2 142.4,277.6 145.0,275.9 147.6,274.3 150.2,272.7 152.8,271.1 155.4,269.5 158.0,267.9 160.6,266.3 163.2,264.8 165.8,263.2 168.4,261.7 171.0,260.2 173.6,258.7 176.2,257.2 178.8,255.7 181.4,254.3 184.0,252.8 186.6,251.4 189.2,250.0 191.8,248.6 194.4,247.2 197.0,245.8 199.6,244.5 202.2,243.2 204.8,241.9 207.4,240.6 210.0,239.3 212.6,238.0 215.2,236.8 217.8,235.5 220.4,234.3 223.0,233.1 225.6,232.0 228.2,230.8 230.8,229.7 233.4,228.5 236.0,227.4 238.6,226.3 241.2,225.3 243.8,224.2 246.4,223.2 249.0,222.2 251.6,221.2 254.2,220.2 256.8,219.2 259.4,218.3 262.0,217.4 264.6,216.4 267.2,215.6 269.8,214.7 272.4,213.8 275.0,213.0 277.6,212.2 280.2,211.4 282.8,210.6 285.4,209.8 288.0,209.1 290.6,208.3 293.2,207.6 295.8,206.9 298.4,206.2 301.0,205.5 303.6,204.9 306.2,204.2 308.8,203.6 311.4,203.0 314.0,202.4 316.6,201.8 319.2,201.2 321.8,200.7 324.4,200.1 327.0,199.6 329.6,199.1 332.2,198.6 334.8,198.1 337.4,197.7 340.0,197.2 342.6,196.7 345.2,196.3 347.8,195.9 350.4,195.5 353.0,195.1 355.6,194.7 358.2,194.3 360.8,193.9 363.4,193.6 366.0,193.2 368.6,192.9 371.2,192.6 373.8,192.2 376.4,191.9 379.0,191.6 381.6,191.3 384.2,191.0 386.8,190.8 389.4,190.5 392.0,190.2 394.6,190.0 397.2,189.7 399.8,189.5 402.4,189.3 405.0,189.1 407.6,188.8 410.2,188.6 412.8,188.4 415.4,188.2 418.0,188.0 420.6,187.9 423.2,187.7 425.8,187.5 428.4,187.3 431.0,187.2 433.6,187.0 436.2,186.9 438.8,186.7 441.4,186.6 444.0,186.4 446.6,186.3 449.2,186.2 451.8,186.0 454.4,185.9 457.0,185.8 459.6,185.7 462.2,185.6 464.8,185.5 467.4,185.4 470.0,185.3 472.6,185.2 475.2,185.1 477.8,185.0 480.4,184.9 483.0,184.8 485.6,184.7 488.2,184.7 490.8,184.6 493.4,184.5 496.0,184.4 498.6,184.4 501.2,184.3 503.8,184.2 506.4,184.2 509.0,184.1 511.6,184.1 514.2,184.0 516.8,183.9 519.4,183.9 522.0,183.8 524.6,183.8 527.2,183.7 529.8,183.7 532.4,183.7 535.0,183.6 537.6,183.6 540.2,183.5 542.8,183.5 545.4,183.5 548.0,183.4 550.6,183.4 553.2,183.3 555.8,183.3 558.4,183.3 561.0,183.3 563.6,183.2 566.2,183.2 568.8,183.2 571.4,183.1 574.0,183.1 576.6,183.1 579.2,183.1 581.8,183.0 584.4,183.0 587.0,183.0 589.6,183.0 592.2,183.0 594.8,182.9 597.4,182.9 600.0,182.9" fill="none" stroke="#c08a2c" stroke-width="2.2"/>
+      <text x="606" y="186.9" font-size="12" fill="#c08a2c">10% serial</text>
+      <text x="606" y="201.9" font-size="12" fill="#c08a2c">(max 10×)</text>
+      <polyline points="80.0,320.0 82.6,318.5 85.2,316.9 87.8,315.4 90.4,313.9 93.0,312.4 95.6,310.9 98.2,309.5 100.8,308.0 103.4,306.6 106.0,305.2 108.6,303.8 111.2,302.4 113.8,301.0 116.4,299.7 119.0,298.3 121.6,297.0 124.2,295.7 126.8,294.4 129.4,293.2 132.0,291.9 134.6,290.7 137.2,289.5 139.8,288.3 142.4,287.1 145.0,285.9 147.6,284.8 150.2,283.6 152.8,282.5 155.4,281.4 158.0,280.4 160.6,279.3 163.2,278.3 165.8,277.2 168.4,276.2 171.0,275.3 173.6,274.3 176.2,273.3 178.8,272.4 181.4,271.5 184.0,270.6 186.6,269.7 189.2,268.8 191.8,268.0 194.4,267.2 197.0,266.4 199.6,265.6 202.2,264.8 204.8,264.0 207.4,263.3 210.0,262.6 212.6,261.9 215.2,261.2 217.8,260.5 220.4,259.8 223.0,259.2 225.6,258.6 228.2,257.9 230.8,257.3 233.4,256.7 236.0,256.2 238.6,255.6 241.2,255.1 243.8,254.5 246.4,254.0 249.0,253.5 251.6,253.0 254.2,252.6 256.8,252.1 259.4,251.6 262.0,251.2 264.6,250.8 267.2,250.4 269.8,250.0 272.4,249.6 275.0,249.2 277.6,248.8 280.2,248.4 282.8,248.1 285.4,247.7 288.0,247.4 290.6,247.1 293.2,246.8 295.8,246.5 298.4,246.2 301.0,245.9 303.6,245.6 306.2,245.3 308.8,245.1 311.4,244.8 314.0,244.6 316.6,244.3 319.2,244.1 321.8,243.9 324.4,243.7 327.0,243.5 329.6,243.3 332.2,243.1 334.8,242.9 337.4,242.7 340.0,242.5 342.6,242.3 345.2,242.2 347.8,242.0 350.4,241.8 353.0,241.7 355.6,241.5 358.2,241.4 360.8,241.2 363.4,241.1 366.0,241.0 368.6,240.9 371.2,240.7 373.8,240.6 376.4,240.5 379.0,240.4 381.6,240.3 384.2,240.2 386.8,240.1 389.4,240.0 392.0,239.9 394.6,239.8 397.2,239.7 399.8,239.6 402.4,239.5 405.0,239.5 407.6,239.4 410.2,239.3 412.8,239.2 415.4,239.2 418.0,239.1 420.6,239.0 423.2,239.0 425.8,238.9 428.4,238.8 431.0,238.8 433.6,238.7 436.2,238.7 438.8,238.6 441.4,238.6 444.0,238.5 446.6,238.5 449.2,238.4 451.8,238.4 454.4,238.4 457.0,238.3 459.6,238.3 462.2,238.2 464.8,238.2 467.4,238.2 470.0,238.1 472.6,238.1 475.2,238.1 477.8,238.0 480.4,238.0 483.0,238.0 485.6,237.9 488.2,237.9 490.8,237.9 493.4,237.9 496.0,237.8 498.6,237.8 501.2,237.8 503.8,237.8 506.4,237.7 509.0,237.7 511.6,237.7 514.2,237.7 516.8,237.7 519.4,237.7 522.0,237.6 524.6,237.6 527.2,237.6 529.8,237.6 532.4,237.6 535.0,237.6 537.6,237.5 540.2,237.5 542.8,237.5 545.4,237.5 548.0,237.5 550.6,237.5 553.2,237.5 555.8,237.5 558.4,237.4 561.0,237.4 563.6,237.4 566.2,237.4 568.8,237.4 571.4,237.4 574.0,237.4 576.6,237.4 579.2,237.4 581.8,237.4 584.4,237.4 587.0,237.4 589.6,237.3 592.2,237.3 594.8,237.3 597.4,237.3 600.0,237.3" fill="none" stroke="#b5523b" stroke-width="2.2"/>
+      <text x="606" y="241.3" font-size="12" fill="#b5523b">25% serial</text>
+      <text x="606" y="256.3" font-size="12" fill="#b5523b">(max 4×)</text>
+      <circle cx="474.4" cy="146.6" r="4.5" fill="#5c8a3a" stroke="#fff" stroke-width="1"/>
+      <text x="466.4" y="138.6" text-anchor="end" font-size="12" font-weight="600" fill="#5c8a3a">18.2×</text>
+      <circle cx="474.4" cy="69.6" r="4.5" fill="#2a5db0" stroke="#fff" stroke-width="1"/>
+      <text x="466.4" y="61.6" text-anchor="end" font-size="12" font-weight="600" fill="#2a5db0">66×</text>
+      </svg>
+      <figcaption>Figure 2. Amdahl's law: speedup versus number of cores for four serial fractions, on log-log axes. Each curve bends away from the ideal line and flattens toward its ceiling of $1/(1-F)$. The dots mark the 192-core cases from the worked example (18.2× at 5% serial, 66× at 1% serial).</figcaption>
+    </figure>
+
+    <p>Amdahl's law assumes a fixed problem size. A common counterpoint, not covered in the lectures, is Gustafson's law: if the problem grows with the machine so that the parallel part always fills $N$ cores for the same time, the scaled speedup is $(1-F) + F \cdot N$, which keeps growing with $N$. Both views are useful. Amdahl describes running today's problem faster, and Gustafson describes running a bigger problem in the same time.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span>
+        <p>In <a href="labs.html#lab4">Lab 4</a> you parallelize matrix multiplication with pthreads, giving each thread its own block of output rows so that threads share the inputs but never write the same data. At $n = 1024$ the measured speedup on 8 cores is about 7.7-7.8× (7.65× in total run time, 7.84× per call). Using the formula above with $S = 7.84$ and $N = 8$ gives $F = (1 - 1/7.84)/(1 - 1/8) = 0.87245/0.875 = 0.99708$, a serial fraction of only about 0.3% (allocation, thread creation and joining). The same serial fraction would cap speedup on 64 cores at about $1/(0.0029 + 0.99708/64) \approx 54\times$. The simple model ignores effects such as the lower all-core clock frequency and shared memory bandwidth, which also cost speedup.</p>
+    </div>
+
+    <!-- ============================================================ -->
+    <h2 id="flynn">Flynn's taxonomy</h2>
+
+    <p>In 1966 Michael Flynn classified computers along two dimensions: the number of <strong>instruction streams</strong> (single, SI, or multiple, MI) and the number of <strong>data streams</strong> (single, SD, or multiple, MD). The cross-product gives four classes.</p>
+
+    <ul>
+        <li><strong>SISD</strong> (single instruction, single data): one core running one instruction stream, the uniprocessor. Everything in the course before this chapter is SISD.</li>
+        <li><strong>SIMD</strong> (single instruction, multiple data): one instruction operates on many data elements. Examples are CPU vector units (SSE, AVX-512, Arm SVE) and GPUs (CUDA warps, tensor cores).</li>
+        <li><strong>MISD</strong> (multiple instruction, single data): there are no commercial examples. Systolic arrays, as in Google's TPU, are sometimes placed here, but that classification is debatable.</li>
+        <li><strong>MIMD</strong> (multiple instruction, multiple data): several independent instruction streams, each on its own data. Examples are multicore chips, multi-socket servers and clusters. Older terminology splits MIMD into multiprocessors (shared memory) and multicomputers (message passing).</li>
+    </ul>
+
+    <figure>
+      <svg viewBox="0 0 650 300" width="650" role="img" aria-label="Flynn's taxonomy as a two by two grid">
+        <text x="290" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Single data stream (SD)</text>
+        <text x="520" y="40" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Multiple data streams (MD)</text>
+        <text x="168" y="108" text-anchor="end" font-size="13" font-weight="600" fill="#333">Single instruction</text>
+        <text x="168" y="125" text-anchor="end" font-size="13" font-weight="600" fill="#333">stream (SI)</text>
+        <text x="168" y="228" text-anchor="end" font-size="13" font-weight="600" fill="#333">Multiple instruction</text>
+        <text x="168" y="245" text-anchor="end" font-size="13" font-weight="600" fill="#333">streams (MI)</text>
+        <rect x="180" y="55" width="220" height="110" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="290" y="82" text-anchor="middle" font-size="14" font-weight="600" fill="#333">SISD</text>
+        <text x="290" y="106" text-anchor="middle" font-size="12" fill="#333">One core, one stream</text>
+        <text x="290" y="124" text-anchor="middle" font-size="12" fill="#333">(everything so far)</text>
+        <rect x="410" y="55" width="220" height="110" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="520" y="82" text-anchor="middle" font-size="14" font-weight="600" fill="#333">SIMD</text>
+        <text x="520" y="106" text-anchor="middle" font-size="12" fill="#333">Vector units and GPUs</text>
+        <text x="520" y="124" text-anchor="middle" font-size="12" fill="#333">AVX-512, Arm SVE,</text>
+        <text x="520" y="142" text-anchor="middle" font-size="12" fill="#333">CUDA warps, tensor cores</text>
+        <rect x="180" y="175" width="220" height="110" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="290" y="202" text-anchor="middle" font-size="14" font-weight="600" fill="#333">MISD</text>
+        <text x="290" y="226" text-anchor="middle" font-size="12" fill="#333">No commercial examples</text>
+        <text x="290" y="244" text-anchor="middle" font-size="12" fill="#333">(systolic arrays, as in</text>
+        <text x="290" y="262" text-anchor="middle" font-size="12" fill="#333">the TPU, are debatable)</text>
+        <rect x="410" y="175" width="220" height="110" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="520" y="202" text-anchor="middle" font-size="14" font-weight="600" fill="#333">MIMD</text>
+        <text x="520" y="226" text-anchor="middle" font-size="12" fill="#333">Multicore chips,</text>
+        <text x="520" y="244" text-anchor="middle" font-size="12" fill="#333">multi-socket servers,</text>
+        <text x="520" y="262" text-anchor="middle" font-size="12" fill="#333">clusters</text>
+      </svg>
+      <figcaption>Figure 3. Flynn's taxonomy (1966). From here a designer can add more instruction streams (moving down to MIMD) or more data per instruction (moving right to SIMD). Modern chips do both.</figcaption>
+    </figure>
+
+    <p>The taxonomy frames the rest of the chapter. Once single-stream performance stopped scaling, there were two ways left to spend transistors: more instruction streams (MIMD, the multicore approach) or more data per instruction (SIMD). Modern chips do both at once.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="multicore">Multicore processors</h2>
+
+    <p>The multicore idea is to stop using transistors to make the logic that accelerates a single instruction stream more sophisticated (out-of-order execution, speculation) and instead use the growing transistor count to put more cores on the chip. Each core is simpler, with one fetch/decode unit, one ALU and one execution context, so on its own it may run a single instruction stream more slowly than a sophisticated core.</p>
+
+    <div class="box example"><span class="box-title">Worked example: two simpler cores</span>
+        <p>Suppose a simpler core runs a single instruction stream 25% slower than one sophisticated core, so its performance is $0.75$ of the big core's. In the same area the chip holds two simpler cores. If the work can be split between them, the throughput is</p>
+        $$2 \times 0.75 = 1.5\times$$
+        <p>the throughput of the single big core. This 1.5× is a potential speedup. It is reached only if the program supplies two independent instruction streams, and Amdahl's law limits it when part of the work is serial.</p>
+    </div>
+
+    <p>The lecture's running example is a loop that computes each output element <code>x[j]</code> independently with a short sequence of instructions (a load, a few multiplies and a store). With two cores, two elements are computed at once, each core running its own copy of the instruction sequence on a different element. With four cores, four elements are computed in parallel, and with sixteen cores, sixteen.</p>
+
+    <h3 id="die-photos">Real multicore chips</h3>
+    <p>Three die photos show how this looks in silicon. The Intel "Comet Lake" 10th-generation Core i9 (2020) has ten cores laid out in two rows of five, with the rest of the die taken up by other logic. The NVIDIA Ampere GPU (2020) has 84 streaming multiprocessors (SMs), the GPU's equivalent of cores, arranged in a regular grid. The Apple A13 (2019) is a heterogeneous multicore: two large "Lightning" cores with their own L2, four small "Thunder" cores sharing a smaller L2, plus a GPU, a neural processing unit (NPU) and a system cache. Mixing big and small cores lets the chip run demanding threads fast and background threads efficiently.</p>
+
+    <p>Multicore is not the only way to run several instruction streams. Simultaneous multithreading (SMT), sold by Intel as Hyper-Threading, keeps several execution contexts in one out-of-order core and issues instructions from more than one thread in the same cycle. The lectures mention SMT only in passing.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="simd">SIMD processing</h2>
+
+    <p>The other way to add parallelism keeps one instruction stream but makes each instruction do more work. Fetching, decoding and tracking an instruction is expensive, and in a simple core that overhead is the same whether the instruction drives one ALU or eight. <strong>SIMD processing</strong> (single instruction, multiple data) amortizes the cost and complexity of managing an instruction stream across many ALUs. One fetch/decode unit broadcasts the same instruction to all ALUs, and each ALU executes it in parallel on a different data element. The group of ALUs is often described as a set of <strong>lanes</strong>.</p>
+
+    <p>The two ideas combine. A chip with 16 cores, each with 8 SIMD lanes, processes</p>
+    $$16 \text{ cores} \times 8 \text{ lanes} = 128 \text{ elements in parallel.}$$
+
+    <h3 id="coherent-execution">Coherent and divergent execution</h3>
+    <p>SIMD only helps when many data elements need the same instructions. <strong>Instruction stream coherence</strong>, or <strong>coherent execution</strong>, is the property of a program in which the same instruction sequence applies to many data elements, as in a loop over an array. Coherent execution is required for SIMD hardware to be used efficiently, because all lanes share one instruction stream. It is not required for efficient parallelization across cores, since each core fetches and decodes its own thread's instructions. The opposite is <strong>divergent execution</strong>, a lack of instruction stream coherence: different elements need different instructions, for example because they take different sides of a branch.</p>
+
+    <div class="box tip"><span class="box-title">Exam tip</span><p>"Instruction stream coherence" is unrelated to <em>cache</em> coherence, which is covered at the end of this chapter and in Chapter 7. It is the same word for two different ideas. If a question asks what SIMD needs, the answer is coherent (non-divergent) control flow.</p></div>
+
+    <h3 id="simd-cpus">SIMD on CPUs</h3>
+    <p>Every major CPU instruction set has SIMD extensions. The number of lanes is the register width divided by the element width.</p>
+    <div class="table-wrap"><table>
+        <tr><th>ISA</th><th>Extension</th><th>Register width</th><th>fp32 lanes</th></tr>
+        <tr><td rowspan="3">x86</td><td>AVX2</td><td class="num">256 bits</td><td class="num">8 (or 4 × 64-bit)</td></tr>
+        <tr><td>AVX-512</td><td class="num">512 bits</td><td class="num">16</td></tr>
+        <tr><td>AMX (2023)</td><td colspan="2">tile matrix units for AI</td></tr>
+        <tr><td rowspan="3">Arm</td><td>NEON</td><td class="num">128 bits</td><td class="num">4</td></tr>
+        <tr><td>SVE / SVE2 (Graviton, Grace)</td><td class="num">128 to 2048 bits (scalable)</td><td class="num">4 to 64</td></tr>
+        <tr><td>Apple AMX, SME</td><td colspan="2">matrix extensions</td></tr>
+        <tr><td>RISC-V</td><td>V extension</td><td colspan="2">vector-length agnostic</td></tr>
+    </table></div>
+
+    <p>On CPUs, the compiler generates the SIMD instructions. It can get the parallelism in three ways: the programmer requests it explicitly with <strong>intrinsics</strong> (C functions that map to single vector instructions), the programmer conveys it through parallel language semantics (ISPC, <code>#pragma omp simd</code>), or an <strong>auto-vectorizing compiler</strong> infers it by analyzing the dependences in a loop.</p>
+
+    <h3 id="simd-gpus">SIMD on GPUs: implicit SIMD</h3>
+    <p>GPUs use what the lecture calls <strong>implicit SIMD</strong>. The compiler generates a binary with ordinary scalar instructions, but the hardware always runs $N$ instances of the program together. The hardware, not the compiler, executes the same instruction from all those instances simultaneously on different data in the SIMD ALUs. The SIMD width of most modern GPUs is between 8 and 32 (an NVIDIA warp has 32 threads). Divergence is a serious issue here. When the instances in a group take different paths through a branch, the hardware runs each path in turn with only the matching lanes active. In the worst case, poorly written code runs at 1/32 of the machine's peak, with one lane busy out of 32. <a href="08-gpus-cuda.html">Chapter 8</a> covers GPUs in detail.</p>
+
+    <h3 id="peak-flops">Peak throughput: two examples</h3>
+    <p>Peak arithmetic throughput multiplies every source of parallelism together:</p>
+    $$\text{peak FLOPS} = \text{cores} \times \text{SIMD width} \times \text{SIMD units per core} \times \text{clock frequency}$$
+    <p>This counts one operation per lane per cycle, as the lecture does. A fused multiply-add counts as two floating-point operations, and counting it that way doubles the figure.</p>
+
+    <div class="box example"><span class="box-title">Worked example: Intel Core i7-7700K (Kaby Lake)</span>
+        <p>The i7-7700K has 4 cores. Each core has three 8-wide SIMD ALUs (AVX2) and runs at 4.2 GHz.</p>
+        $$4 \text{ cores} \times 8 \text{ lanes} \times 3 \text{ units} \times 4.2\ \text{GHz} = 403\ \text{GFLOPS} \approx 400\ \text{GFLOPS}$$
+    </div>
+
+    <div class="box example"><span class="box-title">Worked example: NVIDIA V100 and H100</span>
+        <p>The V100 GPU has 80 SMs, each with 128 SIMD ALUs, running at 1.6 GHz, sharing a 6 MB L2 cache.</p>
+        $$80 \times 128 \times 1.6\ \text{GHz} = 16.4 \times 10^{12} \approx 16\ \text{TFLOPS} \quad (\text{about } 250\ \text{W})$$
+        <p>The H100 (2022) has the same overall organization at a larger scale: 132 SMs × 128 fp32 lanes, a 50 MB L2 cache, 3.35 TB/s of HBM3 memory bandwidth and about 1 PFLOPS of fp16 on its tensor cores (the V100 reached 125 TFLOPS on tensor cores). It has more SMs, far wider matrix units and four times the memory bandwidth.</p>
+    </div>
+
+    <h3 id="simd-vs-mimd">SIMD versus MIMD</h3>
+    <p>SIMD has one instruction stream feeding many data lanes. It is cheap, because fetch and decode are amortized over 8 to 32 lanes, but it needs coherent control flow, which typically means loops over arrays. MIMD has many instruction streams. It is flexible, because each core runs its own program, and it costs one front end per stream. MIMD can emulate SIMD (run the same code on every core) but SIMD cannot emulate MIMD, because SIMD lanes cannot follow independent programs. Historically, multiprocessors also won on cost: they could be built from many high-volume, cheap uniprocessors and scaled easily from small to large, while the dominant market could not use vector hardware.</p>
+
+    <p>That last point has changed. The dominant workloads today (AI, graphics, analytics) are data-parallel, so SIMD is no longer a niche. The modern answer is to nest both: every CPU core has SIMD units (AVX-512, SVE), a GPU is MIMD across its SMs and SIMD within each one (warps of 32), and a cluster is MIMD across its nodes.</p>
+
+    <!-- ============================================================ -->
+    <h2 id="avx">Writing SIMD code with AVX intrinsics</h2>
+
+    <p>Intrinsics expose SIMD instructions directly in C. AVX2 registers are 256 bits wide, so one instruction operates on 8 single-precision floats. Each intrinsic is a C function that maps to a single AVX instruction, and the vector types (<code>__m256</code> for 8 floats) represent the registers. Using them requires <code>#include &lt;immintrin.h&gt;</code> and the compiler flags <code>-mavx2 -mfma</code>, which enable AVX2 and fused multiply-add.</p>
+
+    <figure>
+      <svg viewBox="0 0 700 250" width="700" role="img" aria-label="AVX2 vector add: eight lanes of x plus eight lanes of y produce eight sums">
+        <defs>
+          <marker id="c6-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/>
+          </marker>
+        </defs>
+        <text x="358" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="#333">256-bit register = 8 fp32 lanes</text>
+        <text x="60" y="56" text-anchor="end" font-size="13" fill="#333">a</text>
+        <text x="60" y="126" text-anchor="end" font-size="13" fill="#333">b</text>
+        <text x="60" y="206" text-anchor="end" font-size="13" fill="#333">a + b</text>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="70" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="105" y="56">x0</text>
+          <rect x="142" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="177" y="56">x1</text>
+          <rect x="214" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="249" y="56">x2</text>
+          <rect x="286" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="321" y="56">x3</text>
+          <rect x="358" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="393" y="56">x4</text>
+          <rect x="430" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="465" y="56">x5</text>
+          <rect x="502" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="537" y="56">x6</text>
+          <rect x="574" y="35" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="609" y="56">x7</text>
+          <text x="358" y="92" font-size="16">+</text>
+          <rect x="70" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="105" y="126">y0</text>
+          <rect x="142" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="177" y="126">y1</text>
+          <rect x="214" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="249" y="126">y2</text>
+          <rect x="286" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="321" y="126">y3</text>
+          <rect x="358" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="393" y="126">y4</text>
+          <rect x="430" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="465" y="126">y5</text>
+          <rect x="502" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="537" y="126">y6</text>
+          <rect x="574" y="105" width="70" height="32" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/><text x="609" y="126">y7</text>
+        </g>
+        <g stroke="#b5523b" stroke-width="1.5" marker-end="url(#c6-arrow)">
+          <line x1="105" y1="140" x2="105" y2="180"/><line x1="177" y1="140" x2="177" y2="180"/>
+          <line x1="249" y1="140" x2="249" y2="180"/><line x1="321" y1="140" x2="321" y2="180"/>
+          <line x1="393" y1="140" x2="393" y2="180"/><line x1="465" y1="140" x2="465" y2="180"/>
+          <line x1="537" y1="140" x2="537" y2="180"/><line x1="609" y1="140" x2="609" y2="180"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="70" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="105" y="206">x0+y0</text>
+          <rect x="142" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="177" y="206">x1+y1</text>
+          <rect x="214" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="249" y="206">x2+y2</text>
+          <rect x="286" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="321" y="206">x3+y3</text>
+          <rect x="358" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="393" y="206">x4+y4</text>
+          <rect x="430" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="465" y="206">x5+y5</text>
+          <rect x="502" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="537" y="206">x6+y6</text>
+          <rect x="574" y="185" width="70" height="32" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="609" y="206">x7+y7</text>
+        </g>
+        <text x="358" y="240" text-anchor="middle" font-size="12" fill="#333">One instruction (_mm256_add_ps), 8 additions</text>
+      </svg>
+      <figcaption>Figure 4. An AVX2 vector add. Each 256-bit register holds 8 floats, and one <code>_mm256_add_ps</code> instruction adds all 8 lane pairs at once.</figcaption>
+    </figure>
+
+    <p>A vectorized loop processes 8 elements per iteration. When the array length $n$ is not a multiple of 8, the loop must handle the leftover elements separately, typically with a short scalar loop at the end:</p>
+
+<pre><code>#include &lt;immintrin.h&gt;
+
+void add(float *z, const float *x, const float *y, int n) {
+    int i = 0;
+    for (; i + 8 &lt;= n; i += 8) {               // 8 floats per iteration
+        __m256 a = _mm256_loadu_ps(x + i);
+        __m256 b = _mm256_loadu_ps(y + i);
+        _mm256_storeu_ps(z + i, _mm256_add_ps(a, b));
+    }
+    for (; i &lt; n; i++)                          // leftover n % 8 elements
+        z[i] = x[i] + y[i];
+}</code></pre>
+
+    <p>The <code>loadu</code>/<code>storeu</code> forms accept unaligned addresses. With <code>-mfma</code>, <code>_mm256_fmadd_ps(a, b, c)</code> computes <code>a*b + c</code> in all 8 lanes with one instruction, which is the core operation of matrix multiplication.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span><p>The lecture introduced AVX intrinsics alongside <a href="labs.html#lab2">Lab 2</a>, whose main kernel is a tiled matrix multiply: tiling (<a href="04-caches.html">Chapter 4</a>) keeps the working set in cache, and SIMD does 8 operations per instruction. The two interact. In the Lab 2 measurements tiling barely mattered in unoptimized code, but once the compiler vectorized the inner loop with 256-bit fused multiply-adds (<code>-O3 -march=native</code>), the kernel ran fast enough to become memory-bound and tiling made it 1.40× faster. <a href="labs.html#lab5">Lab 5</a> uses AVX-512 explicitly.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="sharing">When cores share data: organizing memory</h2>
+
+    <p>With one core, a value is produced and consumed in the same pipeline. With many cores, a value produced on one core is often consumed on another. That raises two new questions. How does data move between cores? That is <strong>communication</strong>, handled by the interconnect. Where does a value live, and which copy is current? That is the <strong>memory system</strong>: caches, coherence and consistency. If core 0 writes <code>X = 5</code> into its cache and core 1 then reads <code>X</code>, is the current value in core 0's cache or in memory? This chapter covers the interconnect and the organization of shared memory, and <a href="07-coherence-consistency.html">Chapter 7</a> covers coherence and consistency.</p>
+
+    <h3 id="mimd-taxonomy">A taxonomy of MIMD machines</h3>
+    <p>MIMD machines are classified by how main memory is organized, shared or distributed. There are two separate questions.</p>
+    <ul>
+        <li><strong>How memory appears to hardware.</strong> Is memory access latency uniform? In a <strong>UMA</strong> (uniform memory access) machine it is, and it does not matter where data is placed. In a <strong>NUMA</strong> (non-uniform memory access) machine it is not, and placement makes a big difference.</li>
+        <li><strong>How memory appears to software.</strong> Can processors communicate directly through memory? With <strong>shared memory</strong> they can, using ordinary loads and stores. With <strong>message passing</strong> they cannot, and they communicate by sending messages.</li>
+    </ul>
+    <p>The two dimensions are orthogonal. <strong>Distributed shared memory (DSM)</strong> is physically distributed (NUMA hardware) but logically shared (one address space for software).</p>
+
+    <h3 id="uma-numa">UMA versus NUMA</h3>
+    <p>In an ideal machine, every processor could reach memory in a single cycle with infinite bandwidth. Real systems are far from that. Latencies are long and grow with system size, and bandwidth is limited. Adding memory banks raises bandwidth, but the interconnect needed to hook them up raises latency.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 272" width="720" role="img" aria-label="UMA organization with all memory across the interconnect, and NUMA organization with local memory per node">
+        <defs>
+          <marker id="c6-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#2a5db0"/>
+          </marker>
+          <marker id="c6-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/>
+          </marker>
+        </defs>
+        <text x="173" y="18" text-anchor="middle" font-size="14" font-weight="600" fill="#333">UMA</text>
+        <text x="547" y="18" text-anchor="middle" font-size="14" font-weight="600" fill="#333">NUMA</text>
+        <!-- UMA -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="62" y1="64" x2="62" y2="100"/><line x1="136" y1="64" x2="136" y2="100"/>
+          <line x1="210" y1="64" x2="210" y2="100"/><line x1="284" y1="64" x2="284" y2="100"/>
+          <line x1="62" y1="134" x2="62" y2="170"/><line x1="136" y1="134" x2="136" y2="170"/>
+          <line x1="210" y1="134" x2="210" y2="170"/><line x1="284" y1="134" x2="284" y2="170"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="30" y="30" width="64" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="62" y="52">m0</text>
+          <rect x="104" y="30" width="64" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="136" y="52">m1</text>
+          <rect x="178" y="30" width="64" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="210" y="52">m2</text>
+          <rect x="252" y="30" width="64" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="284" y="52">m3</text>
+          <rect x="30" y="100" width="286" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="173" y="122">Interconnect</text>
+          <rect x="30" y="170" width="64" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="62" y="192">p0</text>
+          <rect x="104" y="170" width="64" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="136" y="192">p1</text>
+          <rect x="178" y="170" width="64" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="210" y="192">p2</text>
+          <rect x="252" y="170" width="64" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="284" y="192">p3</text>
+        </g>
+        <path d="M44,170 V66" stroke="#b5523b" stroke-width="3" fill="none" marker-end="url(#c6-arrow-red)"/>
+        <text x="173" y="232" text-anchor="middle" font-size="12" fill="#333">Every access crosses the interconnect:</text>
+        <text x="173" y="250" text-anchor="middle" font-size="12" fill="#333">same (long) latency from p0 to m0 through m3</text>
+        <!-- NUMA -->
+        <rect x="390" y="30" width="314" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="625" y="52" text-anchor="middle" font-size="13" fill="#333">Interconnect</text>
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="427" y1="64" x2="427" y2="100"/><line x1="507" y1="64" x2="507" y2="100"/>
+          <line x1="587" y1="64" x2="587" y2="100"/><line x1="667" y1="64" x2="667" y2="100"/>
+        </g>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="390" y="100" width="74" height="50" fill="#fff" stroke="#888" stroke-width="1" stroke-dasharray="4 3"/>
+          <rect x="393" y="108" width="32" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="409" y="130">p0</text>
+          <rect x="429" y="108" width="32" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="445" y="130">m0</text>
+          <rect x="470" y="100" width="74" height="50" fill="#fff" stroke="#888" stroke-width="1" stroke-dasharray="4 3"/>
+          <rect x="473" y="108" width="32" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="489" y="130">p1</text>
+          <rect x="509" y="108" width="32" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="525" y="130">m1</text>
+          <rect x="550" y="100" width="74" height="50" fill="#fff" stroke="#888" stroke-width="1" stroke-dasharray="4 3"/>
+          <rect x="553" y="108" width="32" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="569" y="130">p2</text>
+          <rect x="589" y="108" width="32" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="605" y="130">m2</text>
+          <rect x="630" y="100" width="74" height="50" fill="#fff" stroke="#888" stroke-width="1" stroke-dasharray="4 3"/>
+          <rect x="633" y="108" width="32" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="649" y="130">p3</text>
+          <rect x="669" y="108" width="32" height="34" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="685" y="130">m3</text>
+        </g>
+        <path d="M409,144 Q427,172 445,146" stroke="#2a5db0" stroke-width="2.5" fill="none" marker-end="url(#c6-arrow-blue)"/>
+        <path d="M403,106 V47 H525 V104" stroke="#b5523b" stroke-width="3" fill="none" marker-end="url(#c6-arrow-red)"/>
+        <text x="547" y="196" text-anchor="middle" font-size="12" fill="#2a5db0">Local access (p0 to m0): short latency</text>
+        <text x="547" y="214" text-anchor="middle" font-size="12" fill="#b5523b">Remote access (p0 to m1): crosses the</text>
+        <text x="547" y="230" text-anchor="middle" font-size="12" fill="#b5523b">interconnect, long latency</text>
+        <text x="547" y="258" text-anchor="middle" font-size="12" fill="#333">Each node pairs a processor with its own memory</text>
+      </svg>
+      <figcaption>Figure 5. UMA versus NUMA. In UMA (left) all memory sits on the far side of the interconnect, so every access has the same long latency. In NUMA (right) each processor has local memory it reaches quickly, while memory on other nodes requires a trip through the interconnect.</figcaption>
+    </figure>
+
+    <p>In a <strong>UMA</strong> system, p0 sees the same latency to m0, m1, m2 and m3, so software does not need to care where data is placed. The cost is that latency grows as the system grows, and contention in the interconnect limits bandwidth. UMA therefore works only for small multiprocessors. In a <strong>NUMA</strong> system, p0 reaches its local memory m0 faster than m1 through m3. Low latency to local memory helps performance, but only if data is placed close to the processor that uses it, and that placement is the job of software (the operating system and the programmer). Because most accesses stay local, there is less contention and the design scales, so every large multiprocessor is NUMA.</p>
+
+    <p>Today NUMA is the norm. Two-socket servers are NUMA, since each socket has its own memory channels. Chiplet CPUs are NUMA inside a single package: an AMD EPYC has 12 compute dies around an I/O die. CXL-attached memory (<a href="05-vm-dram.html">Chapter 5</a>) appears to the operating system as a NUMA node with no CPUs, about one NUMA hop away.</p>
+
+    <h3 id="shared-vs-mp">Shared memory versus message passing</h3>
+    <p>The software side of the taxonomy determines how programs communicate. In a <strong>message-passing</strong> machine (a <strong>multicomputer</strong>), each processor has its own private address space, and processors communicate by explicitly sending and receiving messages. Communication patterns are explicit and precise, and because every message is visible in the code, the programmer is forced to think about and optimize communication. This style is common in scientific computing; MPI and PVM are message-passing systems. The hardware is simple, but the programming model is difficult.</p>
+
+    <p>In a <strong>shared-memory</strong> machine (a <strong>multiprocessor</strong>), there is one shared address space, and processors use ordinary loads and stores to access shared data. Communication can be complex and dynamic, since any load can read data any other processor wrote. The programming model is simpler and compatible with uniprocessor code, and OpenMP is a shared-memory system. Hardware-controlled caching reduces latency and contention. The drawbacks are that programs need synchronization, and the hardware must be more complex, chiefly to keep caches coherent.</p>
+
+    <div class="table-wrap"><table>
+        <tr><th></th><th>Message passing (multicomputer)</th><th>Shared memory (multiprocessor)</th></tr>
+        <tr><td>Address space</td><td>One per processor</td><td>One, shared by all</td></tr>
+        <tr><td>Communication</td><td>Explicit send and receive</td><td>Loads and stores to shared data</td></tr>
+        <tr><td>Communication pattern</td><td>Explicit and precise</td><td>Can be complex and dynamic</td></tr>
+        <tr><td>Programming</td><td>Difficult; forces optimization of communication</td><td>Simpler; compatible with uniprocessors</td></tr>
+        <tr><td>Hardware</td><td>Simple</td><td>More complex (caching, coherence)</td></tr>
+        <tr><td>Examples</td><td>MPI, PVM; scientific codes</td><td>OpenMP, pthreads</td></tr>
+    </table></div>
+
+    <!-- ============================================================ -->
+    <h2 id="interconnects">Interconnection networks</h2>
+
+    <p>Something has to connect the processors and memories. In a <strong>direct</strong> network the endpoints connect directly to each other, and each endpoint contains a small router. In an <strong>indirect</strong> network the endpoints connect through separate switches or routers. Four properties are used to compare networks:</p>
+    <ul>
+        <li><strong>Latency</strong>: how long a message takes. The average latency matters more than the maximum.</li>
+        <li><strong>Bandwidth</strong>: measured per processor.</li>
+        <li><strong>Cost</strong>: the number of wires, the number of switches, and the number of ports per switch.</li>
+        <li><strong>Scalability</strong>: how latency, bandwidth and cost grow as processors are added.</li>
+    </ul>
+    <p>Topology is mainly a concern for architects, because it is fixed in hardware. Below, $P$ is the number of processors, and $f(\cdot)$ means "grows in proportion to", like big-O notation.</p>
+
+    <h3 id="bus">Bus</h3>
+    <p>A <strong>bus</strong> is a single shared set of wires that every processor and memory attaches to. Its cost is $f(1)$ wires and its latency is $f(1)$. Its weakness is bandwidth: only one transfer can use the bus at a time, so each of $P$ processors gets $f(1/P)$ of it. A bus works only in small systems, about four processors or fewer. It has one unique strength: it is the only topology that performs <strong>ordered broadcast</strong>. Every attached device sees every transaction, and all devices see them in the same order. The snooping coherence protocols in Chapter 7 rely on exactly this property, and they do not work directly on the other topologies.</p>
+
+    <h3 id="crossbar">Crossbar switch</h3>
+    <p>A <strong>crossbar</strong> is an indirect network built like a grid of big multiplexers: each processor drives a horizontal wire, each memory a vertical wire, and a switch at every crossing can connect them. Any processor can reach any free memory in one step, so latency is $f(1)$, and all processors can transfer at once to different memories, so bandwidth per processor is $f(1)$. The cost is the problem: $f(2P)$ wires but $f(P^2)$ switches, each with 4 wires. A 4×4 crossbar has 16 switches, and a 64×64 crossbar has 4096.</p>
+
+    <h3 id="multistage">Multistage network</h3>
+    <p>A <strong>multistage network</strong> replaces the single big crossbar with several stages of small switches. Each switch has arity $k$ (it has $k$ inputs and $k$ outputs), and routing works by decoding the destination address, one digit per stage. The number of stages is</p>
+    $$d = \log_k P.$$
+    <p>The cost is $f(d \cdot P/k)$ switches, $f(P \cdot d)$ wires and $f(k)$ wires per switch. Latency is $f(d)$, since a message passes through one switch per stage, and bandwidth is $f(1)$. Multistage networks are common in large UMA systems, and at building scale they become the Clos or fat-tree networks of datacenters.</p>
+
+    <div class="box example"><span class="box-title">Worked example: sizing a multistage network</span>
+        <p>For $P = 4$ endpoints and $2\times 2$ switches ($k = 2$): $d = \log_2 4 = 2$ stages, with $d \cdot P/k = 2 \cdot 4 / 2 = 4$ switches, as in Figure 6. For $P = 64$ and $k = 4$: $d = \log_4 64 = 3$ stages and $3 \cdot 64 / 4 = 48$ switches, far fewer than the 4096 a 64×64 crossbar needs.</p>
+    </div>
+
+    <figure>
+      <svg viewBox="0 0 740 262" width="740" role="img" aria-label="Bus, crossbar and two-stage multistage network connecting four processors and four memories">
+        <!-- bus -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="40" y1="66" x2="40" y2="100"/><line x1="95" y1="66" x2="95" y2="100"/><line x1="150" y1="66" x2="150" y2="100"/><line x1="205" y1="66" x2="205" y2="100"/>
+          <line x1="40" y1="100" x2="40" y2="140"/><line x1="95" y1="100" x2="95" y2="140"/><line x1="150" y1="100" x2="150" y2="140"/><line x1="205" y1="100" x2="205" y2="140"/>
+        </g>
+        <line x1="12" y1="100" x2="232" y2="100" stroke="#c08a2c" stroke-width="5"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="20" y="40" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="40" y="58">m0</text>
+          <rect x="75" y="40" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="95" y="58">m1</text>
+          <rect x="130" y="40" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="150" y="58">m2</text>
+          <rect x="185" y="40" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="205" y="58">m3</text>
+          <rect x="20" y="140" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="40" y="158">p0</text>
+          <rect x="75" y="140" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="95" y="158">p1</text>
+          <rect x="130" y="140" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="150" y="158">p2</text>
+          <rect x="185" y="140" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="205" y="158">p3</text>
+          <text x="122" y="92" fill="#8a6d3b">bus</text>
+          <text x="122" y="222" font-size="13" font-weight="600">Bus</text>
+          <text x="122" y="240">cost f(1), bandwidth f(1/P)</text>
+        </g>
+        <!-- crossbar -->
+        <g stroke="#c08a2c" stroke-width="2">
+          <line x1="291" y1="73" x2="462" y2="73"/><line x1="291" y1="113" x2="462" y2="113"/>
+          <line x1="291" y1="153" x2="462" y2="153"/><line x1="291" y1="193" x2="462" y2="193"/>
+          <line x1="328" y1="51" x2="328" y2="204"/><line x1="368" y1="51" x2="368" y2="204"/>
+          <line x1="408" y1="51" x2="408" y2="204"/><line x1="448" y1="51" x2="448" y2="204"/>
+        </g>
+        <g fill="#b5523b">
+          <rect x="323" y="68" width="10" height="10"/><rect x="363" y="68" width="10" height="10"/><rect x="403" y="68" width="10" height="10"/><rect x="443" y="68" width="10" height="10"/>
+          <rect x="323" y="108" width="10" height="10"/><rect x="363" y="108" width="10" height="10"/><rect x="403" y="108" width="10" height="10"/><rect x="443" y="108" width="10" height="10"/>
+          <rect x="323" y="148" width="10" height="10"/><rect x="363" y="148" width="10" height="10"/><rect x="403" y="148" width="10" height="10"/><rect x="443" y="148" width="10" height="10"/>
+          <rect x="323" y="188" width="10" height="10"/><rect x="363" y="188" width="10" height="10"/><rect x="403" y="188" width="10" height="10"/><rect x="443" y="188" width="10" height="10"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="310" y="25" width="36" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="328" y="43">m0</text>
+          <rect x="350" y="25" width="36" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="368" y="43">m1</text>
+          <rect x="390" y="25" width="36" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="408" y="43">m2</text>
+          <rect x="430" y="25" width="36" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="448" y="43">m3</text>
+          <rect x="255" y="60" width="36" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="273" y="78">p0</text>
+          <rect x="255" y="100" width="36" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="273" y="118">p1</text>
+          <rect x="255" y="140" width="36" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="273" y="158">p2</text>
+          <rect x="255" y="180" width="36" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="273" y="198">p3</text>
+          <text x="362" y="232" font-size="13" font-weight="600">Crossbar</text>
+          <text x="362" y="250">P² switches, latency f(1)</text>
+        </g>
+        <!-- multistage -->
+        <g stroke="#c08a2c" stroke-width="2" fill="none">
+          <line x1="540" y1="51" x2="540" y2="70"/><line x1="595" y1="51" x2="595" y2="70"/>
+          <line x1="650" y1="51" x2="650" y2="70"/><line x1="705" y1="51" x2="705" y2="70"/>
+          <line x1="540" y1="96" x2="540" y2="140"/><line x1="705" y1="96" x2="705" y2="140"/>
+          <line x1="595" y1="96" x2="650" y2="140"/><line x1="650" y1="96" x2="595" y2="140"/>
+          <line x1="540" y1="166" x2="540" y2="186"/><line x1="595" y1="166" x2="595" y2="186"/>
+          <line x1="650" y1="166" x2="650" y2="186"/><line x1="705" y1="166" x2="705" y2="186"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="520" y="25" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="540" y="43">m0</text>
+          <rect x="575" y="25" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="595" y="43">m1</text>
+          <rect x="630" y="25" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="650" y="43">m2</text>
+          <rect x="685" y="25" width="40" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="705" y="43">m3</text>
+          <rect x="525" y="70" width="85" height="26" fill="#fff" stroke="#555" stroke-width="1.5"/><text x="567" y="88">2×2 switch</text>
+          <rect x="635" y="70" width="85" height="26" fill="#fff" stroke="#555" stroke-width="1.5"/><text x="677" y="88">2×2 switch</text>
+          <rect x="525" y="140" width="85" height="26" fill="#fff" stroke="#555" stroke-width="1.5"/><text x="567" y="158">2×2 switch</text>
+          <rect x="635" y="140" width="85" height="26" fill="#fff" stroke="#555" stroke-width="1.5"/><text x="677" y="158">2×2 switch</text>
+          <rect x="520" y="186" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="540" y="204">p0</text>
+          <rect x="575" y="186" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="595" y="204">p1</text>
+          <rect x="630" y="186" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="650" y="204">p2</text>
+          <rect x="685" y="186" width="40" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="705" y="204">p3</text>
+          <text x="622" y="232" font-size="13" font-weight="600">Multistage</text>
+          <text x="622" y="250">d = log_k P stages, latency f(d)</text>
+        </g>
+      </svg>
+      <figcaption>Figure 6. Three ways to connect four processors to four memories. The bus shares one set of wires. The crossbar puts a switch (red square) at every crossing. The multistage network uses two stages of 2×2 switches, with crossed wires between the stages so every processor can reach every memory.</figcaption>
+    </figure>
+
+    <h3 id="torus">2D torus and mesh</h3>
+    <p>A <strong>2D torus</strong> is a direct network: the nodes, each a processor with its memory, sit on a grid, and each node links to its four neighbors (north, south, east and west). The links at the edges wrap around to the opposite side, so every node has exactly four neighbors. Cost is $f(2P)$ wires with 4 wires per switch, latency is $f(\sqrt{P})$ because a message may have to cross about half a row and half a column, and bandwidth is $f(1)$. The torus scales well and is widely used. Its variants are the 1D torus (a <strong>ring</strong>), the 3D torus, and the <strong>mesh</strong>, which is a torus without the wraparound links.</p>
+
+    <h3 id="hypercube">Hypercube</h3>
+    <p>A <strong>hypercube</strong> is a direct network in $d$ dimensions with $k$ nodes per dimension, so $d = \log_k P$. In the common binary case ($k = 2$), each node connects to the $d$ nodes whose address differs from its own in exactly one bit. Latency is $f(d)$, bandwidth is $f(k \cdot d)$, and cost is $f(k \cdot d \cdot P)$ wires with $f(k \cdot d)$ wires per switch. The hypercube scales well, but its switches are expensive, and adding nodes requires a new design, because the number of links per node must grow with the dimension.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 250" width="740" role="img" aria-label="Direct networks: ring, 2D mesh, 2D torus with wraparound links, and a three-dimensional hypercube">
+        <!-- ring -->
+        <circle cx="90" cy="110" r="65" fill="none" stroke="#555" stroke-width="1.5"/>
+        <g fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5">
+          <circle cx="155" cy="110" r="10"/><circle cx="136" cy="156" r="10"/><circle cx="90" cy="175" r="10"/><circle cx="44" cy="156" r="10"/>
+          <circle cx="25" cy="110" r="10"/><circle cx="44" cy="64" r="10"/><circle cx="90" cy="45" r="10"/><circle cx="136" cy="64" r="10"/>
+        </g>
+        <text x="90" y="215" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Ring (1D torus)</text>
+        <text x="90" y="233" text-anchor="middle" font-size="12" fill="#333">latency f(P)</text>
+        <!-- mesh -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="215" y1="50" x2="335" y2="50"/><line x1="215" y1="90" x2="335" y2="90"/><line x1="215" y1="130" x2="335" y2="130"/><line x1="215" y1="170" x2="335" y2="170"/>
+          <line x1="215" y1="50" x2="215" y2="170"/><line x1="255" y1="50" x2="255" y2="170"/><line x1="295" y1="50" x2="295" y2="170"/><line x1="335" y1="50" x2="335" y2="170"/>
+        </g>
+        <g fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5">
+          <circle cx="215" cy="50" r="8"/><circle cx="255" cy="50" r="8"/><circle cx="295" cy="50" r="8"/><circle cx="335" cy="50" r="8"/>
+          <circle cx="215" cy="90" r="8"/><circle cx="255" cy="90" r="8"/><circle cx="295" cy="90" r="8"/><circle cx="335" cy="90" r="8"/>
+          <circle cx="215" cy="130" r="8"/><circle cx="255" cy="130" r="8"/><circle cx="295" cy="130" r="8"/><circle cx="335" cy="130" r="8"/>
+          <circle cx="215" cy="170" r="8"/><circle cx="255" cy="170" r="8"/><circle cx="295" cy="170" r="8"/><circle cx="335" cy="170" r="8"/>
+        </g>
+        <text x="275" y="215" text-anchor="middle" font-size="13" font-weight="600" fill="#333">2D mesh</text>
+        <text x="275" y="233" text-anchor="middle" font-size="12" fill="#333">latency f(√P), no wraparound</text>
+        <!-- torus -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="405" y1="50" x2="525" y2="50"/><line x1="405" y1="90" x2="525" y2="90"/><line x1="405" y1="130" x2="525" y2="130"/><line x1="405" y1="170" x2="525" y2="170"/>
+          <line x1="405" y1="50" x2="405" y2="170"/><line x1="445" y1="50" x2="445" y2="170"/><line x1="485" y1="50" x2="485" y2="170"/><line x1="525" y1="50" x2="525" y2="170"/>
+        </g>
+        <g stroke="#b5523b" stroke-width="1.5" fill="none">
+          <path d="M405,50 Q465,10 525,50"/><path d="M405,50 Q365,110 405,170"/>
+          <line x1="405" y1="90" x2="389" y2="90"/><line x1="405" y1="130" x2="389" y2="130"/><line x1="405" y1="170" x2="389" y2="170"/>
+          <line x1="525" y1="90" x2="541" y2="90"/><line x1="525" y1="130" x2="541" y2="130"/><line x1="525" y1="170" x2="541" y2="170"/>
+          <line x1="445" y1="170" x2="445" y2="186"/><line x1="485" y1="170" x2="485" y2="186"/><line x1="525" y1="170" x2="525" y2="186"/>
+        </g>
+        <g fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5">
+          <circle cx="405" cy="50" r="8"/><circle cx="445" cy="50" r="8"/><circle cx="485" cy="50" r="8"/><circle cx="525" cy="50" r="8"/>
+          <circle cx="405" cy="90" r="8"/><circle cx="445" cy="90" r="8"/><circle cx="485" cy="90" r="8"/><circle cx="525" cy="90" r="8"/>
+          <circle cx="405" cy="130" r="8"/><circle cx="445" cy="130" r="8"/><circle cx="485" cy="130" r="8"/><circle cx="525" cy="130" r="8"/>
+          <circle cx="405" cy="170" r="8"/><circle cx="445" cy="170" r="8"/><circle cx="485" cy="170" r="8"/><circle cx="525" cy="170" r="8"/>
+        </g>
+        <text x="470" y="215" text-anchor="middle" font-size="13" font-weight="600" fill="#333">2D torus</text>
+        <text x="470" y="233" text-anchor="middle" font-size="12" fill="#333">red = wraparound links</text>
+        <!-- hypercube -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="595" y1="85" x2="665" y2="85"/><line x1="665" y1="85" x2="665" y2="155"/><line x1="665" y1="155" x2="595" y2="155"/><line x1="595" y1="155" x2="595" y2="85"/>
+          <line x1="635" y1="50" x2="705" y2="50"/><line x1="705" y1="50" x2="705" y2="120"/><line x1="705" y1="120" x2="635" y2="120"/><line x1="635" y1="120" x2="635" y2="50"/>
+          <line x1="595" y1="85" x2="635" y2="50"/><line x1="665" y1="85" x2="705" y2="50"/><line x1="665" y1="155" x2="705" y2="120"/><line x1="595" y1="155" x2="635" y2="120"/>
+        </g>
+        <g fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5">
+          <circle cx="595" cy="85" r="8"/><circle cx="665" cy="85" r="8"/><circle cx="665" cy="155" r="8"/><circle cx="595" cy="155" r="8"/>
+          <circle cx="635" cy="50" r="8"/><circle cx="705" cy="50" r="8"/><circle cx="705" cy="120" r="8"/><circle cx="635" cy="120" r="8"/>
+        </g>
+        <text x="650" y="215" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Hypercube (d = 3)</text>
+        <text x="650" y="233" text-anchor="middle" font-size="12" fill="#333">latency f(log P)</text>
+      </svg>
+      <figcaption>Figure 7. Direct networks, where every node is a processor with its memory. A ring is a 1D torus. The mesh links each node to its grid neighbors, and the torus adds wraparound links (red) so edge nodes also have four neighbors (the top row and left column wraparounds are drawn in full; the others are shown as stubs that continue to the far side). The binary hypercube shown has $d = 3$ dimensions and $P = 8$ nodes, each with 3 links.</figcaption>
+    </figure>
+
+    <h3 id="topologies-compared">The topologies compared, and where each lives today</h3>
+    <div class="table-wrap"><table>
+        <tr><th>Topology</th><th>Latency</th><th>Bandwidth</th><th>Cost</th><th>Where you find it today</th></tr>
+        <tr><td>Bus</td><td>$f(1)$</td><td>$f(1/P)$, shared</td><td>$f(1)$ wires</td><td>Gone beyond a few nodes; survives as on-chip control and debug buses</td></tr>
+        <tr><td>Crossbar</td><td>$f(1)$</td><td>$f(1)$</td><td>$f(P^2)$ switches</td><td>NVSwitch: 72 GPUs at full bisection in a GB200 NVL72 rack; L2 cache slices on chip</td></tr>
+        <tr><td>Multistage (Clos, fat tree)</td><td>$f(\log P)$</td><td>$f(1)$</td><td>$f(P \log P)$</td><td>Every datacenter network; InfiniBand and Ethernet fabrics for training clusters</td></tr>
+        <tr><td>2D torus / mesh</td><td>$f(\sqrt{P})$</td><td>$f(1)$</td><td>$f(P)$ wires</td><td>On chip: Intel Xeon mesh, Tenstorrent; between chips: TPU v4/v5p pods use a 3D torus</td></tr>
+        <tr><td>Hypercube</td><td>$f(\log P)$</td><td>$f(\log P)$</td><td>$f(P \log P)$</td><td>Historical (nCUBE, Connection Machine); the dimension must grow with $P$</td></tr>
+    </table></div>
+
+    <div class="box key"><span class="box-title">Key idea</span><p>Rule of thumb: a crossbar inside a rack, a Clos network across the datacenter, and a mesh or torus on the chip and in the accelerator pod. At every scale the same four questions decide the choice: latency, bandwidth, cost and scalability.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="real-networks">Interconnects in real systems</h2>
+
+    <h3 id="on-chip">On-chip networks</h3>
+    <p>Inside a single chip, the network connects cores, slices of the shared last-level cache, memory controllers and other units. Three designs illustrate how this evolved. Intel's Sandy Bridge (2011) used a <strong>ring</strong> (a 1D torus) linking the cores, the LLC slices and the integrated graphics. Ring latency grows with the number of stops, and server chips outgrew it, so Intel's Xeon Skylake-SP (2017) replaced the ring with a <strong>2D mesh</strong> connecting up to 28 cores on one die. AMD's EPYC Rome (second generation) took a third approach, a <strong>hub</strong>: up to 8 core chiplets around one central I/O die that holds the memory controllers. The central I/O die cut memory latency compared with the first generation, where memory was attached to the chiplets themselves.</p>
+
+    <h3 id="ai-networks">AI accelerator networks</h3>
+    <p>Large AI systems connect accelerators with two very different designs. NVIDIA's GB200 NVL72 is <strong>switched</strong>: 72 GPUs connect through 9 NVLink switch trays, so every GPU can talk to every other GPU at full speed, like a crossbar. Each GPU gets 1.8 TB/s, for 130 TB/s of all-to-all bandwidth in total. Google's TPU v4 uses a <strong>torus</strong>: 4,096 chips, each with 6 inter-chip links. A rack is a 4×4×4 mesh of 64 chips, and optical switches join 64 racks ($64 \times 64 = 4096$ chips) into a twisted 3D torus whose edge links wrap around to the far side.</p>
+
+    <p>Why might Google choose a torus while NVIDIA chooses switches? The cost model above suggests an answer. A switched, crossbar-like fabric gives constant latency and full any-to-any bandwidth, but its switch count grows as $f(P^2)$, which is affordable for 72 GPUs in a rack. A torus needs only a fixed number of links per chip ($f(P)$ wiring), so it scales cheaply to thousands of chips. It pays with multi-hop latency, which matters less for the regular, neighbor-to-neighbor and collective communication of large training jobs.</p>
+
+    <h3 id="datacenter">The datacenter network</h3>
+    <p>Across a building, the network is a <strong>fat tree</strong> or <strong>Clos</strong> network, the multistage network at building scale. In the common leaf-spine form, each rack has a top-of-rack <strong>leaf</strong> switch, and every leaf connects to every <strong>spine</strong> switch. Any two servers in different racks are two switch hops apart (leaf, spine, leaf), and there are as many equal-cost paths between them as there are spines. Those many paths provide <strong>full bisection bandwidth</strong> from inexpensive commodity switches: if the machine is cut into two halves, the links crossing the cut can carry traffic at the full rate of every server on one side. Google's Jupiter network began as a Clos network and later removed the spine layer, linking blocks of switches through optical circuit switches instead.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 260" width="740" role="img" aria-label="Real networks: chiplet hub, switched GPU rack, and leaf-spine datacenter network">
+        <!-- hub -->
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="115" y1="115" x2="205" y2="115"/><line x1="115" y1="115" x2="178.6" y2="168"/><line x1="115" y1="115" x2="115" y2="190"/><line x1="115" y1="115" x2="51.4" y2="168"/>
+          <line x1="115" y1="115" x2="25" y2="115"/><line x1="115" y1="115" x2="51.4" y2="62"/><line x1="115" y1="115" x2="115" y2="40"/><line x1="115" y1="115" x2="178.6" y2="62"/>
+        </g>
+        <rect x="75" y="95" width="80" height="40" fill="#f2f2f2" stroke="#555" stroke-width="1.5"/>
+        <text x="115" y="120" text-anchor="middle" font-size="13" fill="#333">I/O die</text>
+        <g fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5">
+          <rect x="187" y="104" width="36" height="22"/><rect x="160.6" y="157" width="36" height="22"/><rect x="97" y="179" width="36" height="22"/><rect x="33.4" y="157" width="36" height="22"/>
+          <rect x="7" y="104" width="36" height="22"/><rect x="33.4" y="51" width="36" height="22"/><rect x="97" y="29" width="36" height="22"/><rect x="160.6" y="51" width="36" height="22"/>
+        </g>
+        <text x="115" y="230" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Hub: AMD EPYC Rome</text>
+        <text x="115" y="248" text-anchor="middle" font-size="12" fill="#333">8 core chiplets (red) + I/O die</text>
+        <!-- switched GPU rack -->
+        <g stroke="#aaa" stroke-width="0.8">
+          <line x1="272" y1="50" x2="295" y2="100"/><line x1="272" y1="50" x2="370" y2="100"/><line x1="272" y1="50" x2="445" y2="100"/>
+          <line x1="310" y1="50" x2="295" y2="100"/><line x1="310" y1="50" x2="370" y2="100"/><line x1="310" y1="50" x2="445" y2="100"/>
+          <line x1="348" y1="50" x2="295" y2="100"/><line x1="348" y1="50" x2="370" y2="100"/><line x1="348" y1="50" x2="445" y2="100"/>
+          <line x1="386" y1="50" x2="295" y2="100"/><line x1="386" y1="50" x2="370" y2="100"/><line x1="386" y1="50" x2="445" y2="100"/>
+          <line x1="424" y1="50" x2="295" y2="100"/><line x1="424" y1="50" x2="370" y2="100"/><line x1="424" y1="50" x2="445" y2="100"/>
+          <line x1="462" y1="50" x2="295" y2="100"/><line x1="462" y1="50" x2="370" y2="100"/><line x1="462" y1="50" x2="445" y2="100"/>
+          <line x1="272" y1="176" x2="295" y2="126"/><line x1="272" y1="176" x2="370" y2="126"/><line x1="272" y1="176" x2="445" y2="126"/>
+          <line x1="310" y1="176" x2="295" y2="126"/><line x1="310" y1="176" x2="370" y2="126"/><line x1="310" y1="176" x2="445" y2="126"/>
+          <line x1="348" y1="176" x2="295" y2="126"/><line x1="348" y1="176" x2="370" y2="126"/><line x1="348" y1="176" x2="445" y2="126"/>
+          <line x1="386" y1="176" x2="295" y2="126"/><line x1="386" y1="176" x2="370" y2="126"/><line x1="386" y1="176" x2="445" y2="126"/>
+          <line x1="424" y1="176" x2="295" y2="126"/><line x1="424" y1="176" x2="370" y2="126"/><line x1="424" y1="176" x2="445" y2="126"/>
+          <line x1="462" y1="176" x2="295" y2="126"/><line x1="462" y1="176" x2="370" y2="126"/><line x1="462" y1="176" x2="445" y2="126"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="256" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="272" y="45">GPU</text>
+          <rect x="294" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="310" y="45">GPU</text>
+          <rect x="332" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="348" y="45">GPU</text>
+          <rect x="370" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="386" y="45">GPU</text>
+          <rect x="408" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="424" y="45">GPU</text>
+          <rect x="446" y="30" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="462" y="45">GPU</text>
+          <rect x="265" y="100" width="60" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="295" y="118">Switch</text>
+          <rect x="340" y="100" width="60" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="370" y="118">Switch</text>
+          <rect x="415" y="100" width="60" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="445" y="118">Switch</text>
+          <rect x="256" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="272" y="191">GPU</text>
+          <rect x="294" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="310" y="191">GPU</text>
+          <rect x="332" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="348" y="191">GPU</text>
+          <rect x="370" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="386" y="191">GPU</text>
+          <rect x="408" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="424" y="191">GPU</text>
+          <rect x="446" y="176" width="32" height="20" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="462" y="191">GPU</text>
+          <text x="367" y="230" font-size="13" font-weight="600">Switched: NVIDIA NVL72</text>
+          <text x="367" y="248">every GPU reaches every GPU</text>
+        </g>
+        <!-- leaf spine -->
+        <g stroke="#aaa" stroke-width="0.8">
+          <line x1="535" y1="134" x2="538" y2="54"/><line x1="535" y1="134" x2="593" y2="54"/><line x1="535" y1="134" x2="648" y2="54"/><line x1="535" y1="134" x2="703" y2="54"/>
+          <line x1="579" y1="134" x2="538" y2="54"/><line x1="579" y1="134" x2="593" y2="54"/><line x1="579" y1="134" x2="648" y2="54"/><line x1="579" y1="134" x2="703" y2="54"/>
+          <line x1="623" y1="134" x2="538" y2="54"/><line x1="623" y1="134" x2="593" y2="54"/><line x1="623" y1="134" x2="648" y2="54"/><line x1="623" y1="134" x2="703" y2="54"/>
+          <line x1="667" y1="134" x2="538" y2="54"/><line x1="667" y1="134" x2="593" y2="54"/><line x1="667" y1="134" x2="648" y2="54"/><line x1="667" y1="134" x2="703" y2="54"/>
+          <line x1="711" y1="134" x2="538" y2="54"/><line x1="711" y1="134" x2="593" y2="54"/><line x1="711" y1="134" x2="648" y2="54"/><line x1="711" y1="134" x2="703" y2="54"/>
+        </g>
+        <g stroke="#555" stroke-width="1.2">
+          <line x1="535" y1="134" x2="527" y2="176"/><line x1="535" y1="134" x2="543" y2="176"/>
+          <line x1="579" y1="134" x2="571" y2="176"/><line x1="579" y1="134" x2="587" y2="176"/>
+          <line x1="623" y1="134" x2="615" y2="176"/><line x1="623" y1="134" x2="631" y2="176"/>
+          <line x1="667" y1="134" x2="659" y2="176"/><line x1="667" y1="134" x2="675" y2="176"/>
+          <line x1="711" y1="134" x2="703" y2="176"/><line x1="711" y1="134" x2="719" y2="176"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="515" y="30" width="46" height="24" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="538" y="47">Spine</text>
+          <rect x="570" y="30" width="46" height="24" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="593" y="47">Spine</text>
+          <rect x="625" y="30" width="46" height="24" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="648" y="47">Spine</text>
+          <rect x="680" y="30" width="46" height="24" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="703" y="47">Spine</text>
+          <rect x="515" y="110" width="40" height="24" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="535" y="127">Leaf</text>
+          <rect x="559" y="110" width="40" height="24" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="579" y="127">Leaf</text>
+          <rect x="603" y="110" width="40" height="24" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="623" y="127">Leaf</text>
+          <rect x="647" y="110" width="40" height="24" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="667" y="127">Leaf</text>
+          <rect x="691" y="110" width="40" height="24" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="711" y="127">Leaf</text>
+        </g>
+        <g fill="#f8e5e0" stroke="#b5523b" stroke-width="1.2">
+          <rect x="521" y="176" width="12" height="14"/><rect x="537" y="176" width="12" height="14"/>
+          <rect x="565" y="176" width="12" height="14"/><rect x="581" y="176" width="12" height="14"/>
+          <rect x="609" y="176" width="12" height="14"/><rect x="625" y="176" width="12" height="14"/>
+          <rect x="653" y="176" width="12" height="14"/><rect x="669" y="176" width="12" height="14"/>
+          <rect x="697" y="176" width="12" height="14"/><rect x="713" y="176" width="12" height="14"/>
+        </g>
+        <text x="623" y="230" text-anchor="middle" font-size="13" font-weight="600" fill="#333">Clos / leaf-spine</text>
+        <text x="623" y="248" text-anchor="middle" font-size="12" fill="#333">every leaf connects to every spine</text>
+      </svg>
+      <figcaption>Figure 8. Networks at three scales. Left: a chiplet CPU with core dies around a central I/O die. Middle: a switched GPU rack, where every GPU links to every switch, so any GPU reaches any other in two hops (only 12 GPUs and 3 switches drawn; NVL72 has 72 GPUs and 9 switch trays). Right: a leaf-spine Clos network, with servers (red) under top-of-rack leaf switches.</figcaption>
+    </figure>
+
+    <!-- ============================================================ -->
+    <h2 id="coherence-problem">Looking ahead: the coherence problem</h2>
+
+    <p>Shared memory is the easier programming model, but it makes the hardware responsible for three things:</p>
+    <ul>
+        <li><strong>Cache coherence.</strong> The "common sense" rules: if P1 writes X and then reads X, with no other writes in between, it gets back its own value. If P1 writes X and P2 later reads X, P2 eventually sees P1's value. If P1 and P2 both write X, the writes are <strong>serialized</strong>: every processor sees them in the same order.</li>
+        <li><strong>Synchronization.</strong> Atomic read-modify-write operations are needed to build locks.</li>
+        <li><strong>Memory consistency.</strong> <em>When</em> does a written value become visible? If P1 writes X and P2 reads X 10 picoseconds later, what does P2 see?</li>
+    </ul>
+
+    <p>The intuitive rule for memory is that reading address X returns the last value written to X <em>by any processor</em>. The <strong>coherence problem</strong> exists because the single shared address space is implemented with both global storage (main memory) and per-processor local storage (caches). A value can therefore exist in several places at once, and the copies can disagree. Even the word "last" is slippery. In a sequential program, "last" means last in program order, not in time. In a parallel program, program order is defined only within each thread, so the system must define how the orders of different threads fit together. That definition has two parts: cache coherence, which orders the writes to each single location, and a memory consistency model, which governs the order of accesses to different locations.</p>
+
+    <p>A small example shows the problem. Start with a shared cache and memory that both hold <code>A = 500</code>, and give each processor a private write-back cache. P1 loads A and gets 500. It then stores 400 to A. Because its cache is write-back, the new value stays in P1's private cache, marked dirty, and the shared cache and memory still hold 500. Now P0 loads A. It misses in its own private cache, fetches the line from the shared cache, and gets 500. P0 has read a stale value: the most recent write was 400, but nothing told P0 or the shared cache about it.</p>
+
+    <figure>
+      <svg viewBox="0 0 680 320" width="680" role="img" aria-label="Stale value example: P1 holds A equal to 400 dirty in its private cache while P0 reads 500 from the shared cache">
+        <defs>
+          <marker id="c6-arrow-red2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b5523b"/>
+          </marker>
+        </defs>
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="200" y1="54" x2="200" y2="80"/><line x1="480" y1="54" x2="480" y2="80"/>
+          <line x1="200" y1="124" x2="200" y2="150"/><line x1="480" y1="124" x2="480" y2="150"/>
+          <line x1="340" y1="180" x2="340" y2="210"/><line x1="340" y1="250" x2="340" y2="270"/>
+        </g>
+        <rect x="150" y="20" width="100" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="200" y="42" text-anchor="middle" font-size="13" fill="#333">P0</text>
+        <rect x="430" y="20" width="100" height="34" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="480" y="42" text-anchor="middle" font-size="13" fill="#333">P1</text>
+        <rect x="120" y="80" width="160" height="44" fill="#fff" stroke="#555" stroke-width="1.5"/>
+        <text x="200" y="97" text-anchor="middle" font-size="12" fill="#666">P0 private cache</text>
+        <text x="200" y="116" text-anchor="middle" font-size="13" fill="#333">A = 500</text>
+        <rect x="400" y="80" width="160" height="44" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="480" y="97" text-anchor="middle" font-size="12" fill="#666">P1 private cache</text>
+        <text x="480" y="116" text-anchor="middle" font-size="13" fill="#b5523b">A = 400 (dirty)</text>
+        <rect x="40" y="150" width="600" height="30" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="580" y="170" text-anchor="middle" font-size="13" fill="#333">Interconnect</text>
+        <rect x="240" y="210" width="200" height="40" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="340" y="226" text-anchor="middle" font-size="12" fill="#666">shared cache</text>
+        <text x="340" y="243" text-anchor="middle" font-size="13" fill="#333">A = 500 (clean)</text>
+        <rect x="240" y="270" width="200" height="34" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="340" y="292" text-anchor="middle" font-size="13" fill="#333">memory: A = 500</text>
+        <text x="538" y="34" font-size="12" fill="#333">1. P1 stores 400 to A;</text>
+        <text x="538" y="50" font-size="12" fill="#333">it stays in P1's cache</text>
+        <text x="142" y="34" text-anchor="end" font-size="12" fill="#333">2. P0 loads A</text>
+        <path d="M240,126 V160 H300 V206" stroke="#b5523b" stroke-width="2" fill="none" stroke-dasharray="5 3" marker-end="url(#c6-arrow-red2)"/>
+        <text x="40" y="228" font-size="12" fill="#b5523b">3. P0 misses and gets 500</text>
+        <text x="40" y="246" font-size="12" fill="#b5523b">from the shared cache:</text>
+        <text x="40" y="264" font-size="12" fill="#b5523b">a stale value</text>
+      </svg>
+      <figcaption>Figure 9. The coherence problem with private write-back caches. P1's write of 400 is held only in its own cache, so when P0 misses and fetches A from the shared cache, it reads the old value 500.</figcaption>
+    </figure>
+
+    <p>One escape is to have all processors share a single cache, which avoids the problem because there is only one copy. That works only for very small machines (two cores sharing a cache, as in the Intel Core 2 Duo), because a single shared cache has limited bandwidth and the cores interfere with each other. Real multicores keep private caches for their lower latency, higher throughput and lower energy, and they add a <strong>coherence protocol</strong> that tracks which caches hold each block and invalidates or updates stale copies. <a href="07-coherence-consistency.html">Chapter 7</a> develops those protocols, starting with snooping on a bus, the one topology from this chapter that gives every cache the same ordered view of all requests.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span><p>Coherence has a performance cost that <a href="labs.html#lab4">Lab 4</a> has to design around. When threads on different cores write different variables that happen to share one cache line (<strong>false sharing</strong>), the coherence protocol moves the whole line back and forth between their caches on every write, even though no data is logically shared. The Lab 4 handout warns about this, and the solution avoids it by construction: every row of the output matrix is aligned and padded to whole 64-byte lines, so no two threads ever write the same line. Read-only sharing of the input matrices costs nothing, because those lines can sit in every cache at once.</p></div>
+
+    <!-- ============================================================ -->
+    <h2 id="summary">Summary</h2>
+    <ul>
+        <li>A scalar pipeline is capped at IPC = 1. Superscalar execution extracts ILP from one stream, but its costs grow quickly with width $N$ ($2N$ read ports, $N$ write ports, $O(N^2)$ issue logic, $O(N^2 P)$ bypass), and real programs have limited ILP.</li>
+        <li>Pre-multicore chips spent transistors on making one stream fast (out-of-order logic, prediction, prefetching, cache). Multicore chips spend them on more, simpler cores. Two cores at 0.75× each give a potential 1.5×.</li>
+        <li>Amdahl's law: $\text{Speedup}(N) = 1/((1-F) + F/N)$, bounded by $1/(1-F)$. With 5% serial code, 192 cores give 18.2× (9% efficiency) against a 20× ceiling. Reaching 80× on 100 processors requires 99.75% parallel code.</li>
+        <li>Flynn's taxonomy: SISD, SIMD, MISD (no commercial examples), MIMD. Modern chips combine MIMD and SIMD.</li>
+        <li>SIMD amortizes one instruction stream over many ALUs and needs coherent (non-divergent) execution. CPU SIMD is explicit (AVX2: 8 fp32 lanes, AVX-512: 16, NEON: 4); GPU SIMD is implicit, with widths of 8 to 32, and divergence can cut throughput to 1/32.</li>
+        <li>Peak FLOPS = cores × lanes × units × clock: about 400 GFLOPS for the i7-7700K and 16 TFLOPS for the V100.</li>
+        <li>AVX intrinsics (<code>immintrin.h</code>, <code>-mavx2 -mfma</code>) operate on 8 floats per instruction. Loops must handle the leftover $n \bmod 8$ elements.</li>
+        <li>MIMD memory has two orthogonal axes: UMA vs. NUMA (hardware latency) and shared memory vs. message passing (software model). NUMA is the norm today: multi-socket servers, chiplets, CXL memory.</li>
+        <li>Topologies trade latency, bandwidth, cost and scalability: bus ($f(1/P)$ bandwidth, but ordered broadcast), crossbar ($f(P^2)$ switches), multistage ($\log_k P$ stages), torus/mesh ($f(\sqrt{P})$ latency), hypercube ($f(\log P)$, expensive switches).</li>
+        <li>In practice: rings, then meshes, then chiplet hubs on chip; switched fabrics in a GPU rack; 3D tori in TPU pods; Clos leaf-spine networks across datacenters.</li>
+        <li>Shared memory needs coherence, synchronization and a consistency model. With private write-back caches, a processor can read a stale value, which coherence protocols (Chapter 7) prevent.</li>
+    </ul>
+
+    <!-- ============================================================ -->
+    <h2 id="practice">Practice questions</h2>
+
+    <details class="qa"><summary>A program is 10% serial. What speedup and efficiency does it reach on 64 cores, and what is the limit with unlimited cores?</summary>
+        <p>$\text{Speedup} = 1/(0.10 + 0.90/64) = 1/(0.10 + 0.0141) = 1/0.1141 = 8.77\times$. Efficiency is $8.77/64 = 13.7\%$. The limit is $1/0.10 = 10\times$. Even 64 cores get within about 12% of the ceiling, so adding more cores is nearly useless here, while reducing the serial part would pay off.</p></details>
+
+    <details class="qa"><summary>You want a speedup of 50 on 64 processors. What fraction of the program must be parallel?</summary>
+        <p>Use $F = (1 - 1/S)/(1 - 1/N) = (1 - 0.02)/(1 - 0.015625) = 0.98/0.984375 = 0.99556$. At most about 0.44% of the work may be serial.</p></details>
+
+    <details class="qa"><summary>A parallel program measures 7.7× on 8 cores. Assuming Amdahl's law, what serial fraction does that imply, and what speedup would you predict on 32 cores?</summary>
+        <p>$F = (1 - 1/7.7)/(1 - 1/8) = 0.87013/0.875 = 0.99443$, so the serial fraction is about 0.56%. On 32 cores: $1/(0.00557 + 0.99443/32) = 1/(0.00557 + 0.03108) = 1/0.03665 = 27.3\times$, about 85% efficiency. In practice other overheads (memory bandwidth, synchronization, load imbalance) usually make it lower.</p></details>
+
+    <details class="qa"><summary>How many register-file ports does an 8-wide superscalar need, and how does its issue logic compare with a 4-wide machine?</summary>
+        <p>It needs $2N = 16$ read ports and $N = 8$ write ports. Issue and stall checking grows as $N^2$, so doubling the width from 4 to 8 roughly quadruples it ($64/16 = 4$). With the same execute depth $P$, the bypass network ($N^2 P$) also grows about 4×.</p></details>
+
+    <details class="qa"><summary>A server CPU has 16 cores, each with two 16-wide AVX-512 units, running at 3.0 GHz. What is its peak single-precision throughput, counting one operation per lane per cycle? What if each unit performs a fused multiply-add?</summary>
+        <p>$16 \times 16 \times 2 \times 3.0\ \text{GHz} = 1536$ GFLOPS, about 1.5 TFLOPS. A fused multiply-add counts as two floating-point operations per lane per cycle, which doubles the figure to about 3.1 TFLOPS.</p></details>
+
+    <details class="qa"><summary>Classify each with Flynn's taxonomy: (a) an AVX-512 loop on one core, (b) a 64-core server running independent web requests, (c) a TPU systolic array, (d) a GPU.</summary>
+        <p>(a) SIMD. (b) MIMD. (c) Sometimes called MISD, though that is debatable, and there are no undisputed commercial MISD machines. (d) Both: MIMD across its SMs, each running its own instruction stream, and SIMD within each SM (warps of 32 lanes).</p></details>
+
+    <details class="qa"><summary>A GPU warp has 32 lanes. In a kernel, each thread takes one of four equally likely branch paths of equal length. Roughly what fraction of peak does the warp achieve during that code, and what is the worst case?</summary>
+        <p>The four paths execute one after another, each with only the lanes that took it active, about 8 of 32. Utilization is about 25% of peak during the divergent region. In the worst case every lane takes a different path, and the warp runs at 1/32 of peak. SIMD needs coherent execution; multiple cores do not.</p></details>
+
+    <details class="qa"><summary>Why can MIMD emulate SIMD but not the reverse?</summary>
+        <p>A MIMD machine can run the same program on every core, each on different data, which reproduces SIMD behavior. A SIMD machine has one instruction stream shared by all lanes, so lanes cannot follow independent programs. When their control flow differs, the hardware has to serialize the paths with lanes masked off.</p></details>
+
+    <details class="qa"><summary>What is the difference between UMA and NUMA, and why does NUMA put a burden on software? Is CXL-attached memory UMA or NUMA?</summary>
+        <p>In UMA every processor sees the same latency to all memory, so placement does not matter, but latency and contention grow with size. In NUMA each processor has fast local memory and slower remote memory, so performance depends on placing data near the processor that uses it, which the operating system and programmer must manage. CXL memory appears as a NUMA node with no CPUs, roughly one NUMA hop (70-90 ns) farther away than local DRAM.</p></details>
+
+    <details class="qa"><summary>Compare a crossbar, a 2D torus and a multistage network with 2×2 switches for $P = 64$ endpoints.</summary>
+        <p>Crossbar: $P^2 = 4096$ switches, constant latency and full bandwidth. 2D torus: an 8×8 grid with 4 links per node, $f(P)$ wiring, and latency proportional to $\sqrt{64} = 8$ (a message crosses at most 4 hops in each dimension thanks to wraparound). Multistage with $k = 2$: $d = \log_2 64 = 6$ stages and $d \cdot P/k = 6 \cdot 64/2 = 192$ switches, with latency proportional to 6 stages.</p></details>
+
+    <details class="qa"><summary>A binary hypercube has 1024 nodes. How many dimensions does it have, how many links does each node need, and what is the maximum number of hops between two nodes?</summary>
+        <p>$d = \log_2 1024 = 10$ dimensions. Each node links to the 10 nodes whose addresses differ in one bit, so it needs 10 links. The farthest node differs in all 10 bits, so the maximum distance is 10 hops. Growing to 2048 nodes would require an 11th link on every node, which is why hypercubes need a new design to scale.</p></details>
+
+    <details class="qa"><summary>Why does a bus support ordered broadcast when other topologies do not, and why does that matter?</summary>
+        <p>On a bus, only one transaction happens at a time and every device sees it, so all devices observe every transaction in the same order. Other networks deliver messages over different paths with different delays, so nodes can see events in different orders. Snooping coherence protocols (Chapter 7) depend on every cache seeing requests in the same order, which is why they are built on buses.</p></details>
+
+    <details class="qa"><summary>Give two advantages and two disadvantages of message passing compared with shared memory.</summary>
+        <p>Advantages: the hardware is simple (no coherence needed), and communication is explicit and precise, which forces the programmer to optimize it. Disadvantages: the programming model is harder, and complex or dynamic sharing patterns must be coded by hand as messages. Shared memory is easier to program and compatible with uniprocessor code, but needs complex hardware and synchronization.</p></details>
+
+    <details class="qa"><summary>An AVX2 loop adds two float arrays of length $n = 1003$. How many vector iterations and leftover scalar iterations does it run, and how many instructions does the vector part save?</summary>
+        <p>Each vector iteration handles 8 floats: $\lfloor 1003/8 \rfloor = 125$ vector iterations covering 1000 elements, plus $1003 \bmod 8 = 3$ scalar iterations. The 1000 additions take 125 vector add instructions instead of 1000 scalar adds, an 8× reduction for the arithmetic (loads and stores shrink the same way).</p></details>
+
+    <details class="qa"><summary>In the private-cache example, P1 stores 400 to A while the shared cache and memory hold 500. What does P0 read, and why can a single shared cache avoid this problem but not scale?</summary>
+        <p>P0 misses in its private cache, fetches A from the shared cache and reads 500, a stale value, because P1's write is held only in P1's write-back cache. With a single shared cache there is only one copy of each block, so no copy can be stale. But every core then contends for that cache's bandwidth and the cores interfere with each other, so it works only for very small machines.</p></details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace
+    table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+      <h4>Problem 1: More cores, a faster serial core, or SIMD?</h4>
+      <p>A program spends 10% of its single-core run time in serial code and 90% in perfectly parallel code. Take the run time
+      on one big core as 1. The current chip has 4 identical big cores. Three redesigns are proposed:</p>
+      <ul>
+        <li><strong>A:</strong> 16 small cores, each running any code at half the speed of a big core.</li>
+        <li><strong>B:</strong> still 4 big cores, but the core that runs serial code is boosted to be 1.5 times faster. The parallel part is unchanged.</li>
+        <li><strong>C:</strong> still 4 big cores, but the compiler vectorizes the parallel part so it runs 3 times faster on each core. The serial part is unchanged.</li>
+      </ul>
+      <ol type="a">
+        <li>For the current 4-core chip, find the run time, the <a href="#amdahl">speedup over one core</a>, the parallel efficiency and the limit with unlimited cores.</li>
+        <li>Find the run time of A, B and C and the speedup of each over the current chip.</li>
+        <li>Repeat part (b) for a program that is 50% serial.</li>
+        <li>Which resource matters more when the serial fraction is large, and what does that say about the ceilings of the three designs?</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>Design</th><th>Time (10% serial)</th><th>Speedup over current chip</th><th>Time (50% serial)</th><th>Speedup over current chip</th></tr>
+        <tr><td>Current (4 big cores)</td><td></td><td>1</td><td></td><td>1</td></tr>
+        <tr><td>A: 16 small cores</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>B: boosted serial core</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>C: SIMD on the parallel part</td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Time $= 0.1 + 0.9/4 = 0.325$. Speedup over one core $= 1/0.325 = 3.08$. Efficiency $= 3.08/4 = 77\%$. With unlimited cores the time tends to the serial part alone, 0.1, so the limit is $1/0.1 = 10\times$ over one core.</p>
+        <p><strong>(b)</strong> Time = serial time $+$ parallel time, with each part divided by the speed it runs at.</p>
+        <ul>
+          <li>A: serial runs at 0.5, so $0.1/0.5 = 0.2$. The 16 small cores are worth $16\times 0.5 = 8$ big cores, so the parallel part takes $0.9/8 = 0.1125$. Total $0.3125$, speedup $0.325/0.3125 = 1.04$.</li>
+          <li>B: serial $0.1/1.5 = 0.0667$, parallel $0.9/4 = 0.225$. Total $0.2917$, speedup $0.325/0.2917 = 1.11$.</li>
+          <li>C: the parallel part runs at $4\times 3 = 12$ times, so $0.9/12 = 0.075$. Total $0.1 + 0.075 = 0.175$, speedup $0.325/0.175 = 1.86$.</li>
+        </ul>
+        <p><strong>(c)</strong> The current chip takes $0.5 + 0.5/4 = 0.625$.</p>
+        <ul>
+          <li>A: $0.5/0.5 + 0.5/8 = 1 + 0.0625 = 1.0625$, speedup $0.625/1.0625 = 0.59$ (a slowdown).</li>
+          <li>B: $0.5/1.5 + 0.5/4 = 0.3333 + 0.125 = 0.4583$, speedup $1.36$.</li>
+          <li>C: $0.5 + 0.5/12 = 0.5417$, speedup $1.15$.</li>
+        </ul>
+        <div class="table-wrap"><table>
+          <tr><th>Design</th><th>Time (10% serial)</th><th>Speedup over current chip</th><th>Time (50% serial)</th><th>Speedup over current chip</th></tr>
+          <tr><td>Current (4 big cores)</td><td>0.325</td><td>1</td><td>0.625</td><td>1</td></tr>
+          <tr><td>A: 16 small cores</td><td>0.3125</td><td>1.04</td><td>1.0625</td><td>0.59</td></tr>
+          <tr><td>B: boosted serial core</td><td>0.2917</td><td>1.11</td><td>0.4583</td><td>1.36</td></tr>
+          <tr><td>C: SIMD on the parallel part</td><td>0.175</td><td>1.86</td><td>0.5417</td><td>1.15</td></tr>
+        </table></div>
+        <p><strong>(d)</strong> With a large serial fraction the serial time dominates, so the design that speeds up serial code (B) wins, and the one that slows it down (A) loses once the serial fraction is large, however many cores it has. The floors confirm this. With unlimited parallel resources the time tends to the serial time: 0.1 for the current chip and for C, $0.1/0.5 = 0.2$ for A, and $0.1/1.5 = 0.067$ for B. A's floor is twice the current chip's, so no number of small cores can take A below 0.2, and extra small cores pay off only when the serial fraction is tiny.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>A core that is "1.5 times faster" takes $1/1.5$ of the time, not $0.5$ of it, and a core at "half the speed" takes $1/0.5 = 2$ times as long. Convert every speed-up to a time factor before using the formula.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 2: Classify the machine, then count the idle lanes</h4>
+      <p>Part 1: classify each system with <a href="#flynn">Flynn's taxonomy</a> and give a one-line reason. Row 1 is done as an example.</p>
+      <div class="table-wrap"><table>
+        <tr><th>System</th><th>Class</th><th>Reason</th></tr>
+        <tr><td>1. One in-order core running a scalar loop</td><td>SISD</td><td>One instruction stream operating on one data element at a time.</td></tr>
+        <tr><td>2. One AVX2 instruction adding 8 floats on one core</td><td></td><td></td></tr>
+        <tr><td>3. Four sockets, each running a different database query</td><td></td><td></td></tr>
+        <tr><td>4. One 32-thread GPU warp executing a kernel</td><td></td><td></td></tr>
+        <tr><td>5. An 8-node cluster where each node runs its own MPI process on its own data</td><td></td><td></td></tr>
+      </table></div>
+      <p>Part 2: in a 32-lane warp, 8 lanes take path A of a branch (10 instructions) and the other 24 lanes take path B (4 instructions).</p>
+      <ol type="a">
+        <li>How many instruction steps does the warp need, and what fraction of its lane-slots do useful work?</li>
+        <li>The kernel runs on 128 elements, 25% of which take path A, spread evenly so that every warp has the mix above. Propose one software change and compare the total warp-steps before and after.</li>
+        <li>Is the problem solved by running the same code on more cores instead? Explain.</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>Part 1.</strong></p>
+        <div class="table-wrap"><table>
+          <tr><th>System</th><th>Class</th><th>Reason</th></tr>
+          <tr><td>1. One in-order core running a scalar loop</td><td>SISD</td><td>One instruction stream operating on one data element at a time.</td></tr>
+          <tr><td>2. One AVX2 instruction adding 8 floats</td><td>SIMD</td><td>One instruction applied to 8 data elements.</td></tr>
+          <tr><td>3. Four sockets running different queries</td><td>MIMD</td><td>Several independent instruction streams, each on its own data.</td></tr>
+          <tr><td>4. One GPU warp</td><td>SIMD</td><td>All 32 lanes share one instruction stream (the whole GPU is MIMD across its SMs).</td></tr>
+          <tr><td>5. An 8-node MPI cluster</td><td>MIMD</td><td>Eight independent instruction streams with separate memories that communicate by messages.</td></tr>
+        </table></div>
+        <p><strong>(a)</strong> The hardware runs path A with 8 lanes active and then path B with 24 lanes active: $10 + 4 = 14$ steps. Useful lane-slots: $8\times 10 + 24\times 4 = 80 + 96 = 176$. Available lane-slots: $32\times 14 = 448$. Utilization $= 176/448 = 39.3\%$.</p>
+        <p><strong>(b)</strong> Group the elements by branch outcome before the kernel runs (sort or bucket them), so each warp is coherent. Before: 128 elements make 4 warps, and each takes 14 steps, so $4\times 14 = 56$ warp-steps. After: the 32 elements that take A fill 1 warp (10 steps) and the 96 that take B fill 3 warps ($3\times 4 = 12$ steps), so $10 + 12 = 22$ warp-steps. That is $56/22 = 2.55$ times fewer, at the price of the grouping work.</p>
+        <p><strong>(c)</strong> No. Every core fetches and decodes its own instructions, so cores do not need coherent control flow, but the lanes of one SIMD unit do. Divergence is a property of lanes sharing an instruction stream. The fix is to make the lanes agree (as in part b) or to give the two paths to different warps.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>"Instruction stream coherence" has nothing to do with <em>cache</em> coherence. The first means all lanes want the same instruction; the second means all caches agree on the value of a block. A question about divergence is about the first.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 3: Peak FLOPS, the leftover iterations and the memory limit</h4>
+      <p>A server CPU has 12 cores. Each core has two AVX-512 units, and each unit has 16 single-precision lanes. The clock
+      is 2.5 GHz. The memory system is 6 channels of DDR5-4800.</p>
+      <ol type="a">
+        <li>Compute the <a href="#peak-flops">peak</a> single-precision throughput counting one operation per lane per cycle, and again counting a fused multiply-add as two operations.</li>
+        <li>A loop computes <code>z[i] = x[i] + y[i]</code> for $n = 1000$ with 16-wide vector iterations followed by a scalar tail (as in the <a href="#avx">AVX example</a>). How many vector iterations and scalar iterations run, and how many add instructions are issued compared with a purely scalar loop? What would the counts be with 8-wide AVX2?</li>
+        <li>The loop reads two floats and writes one per element and has no reuse. Ignoring write-allocate traffic, what is the highest element rate the memory system allows, and what fraction of the part (a) peak is that?</li>
+        <li>What does the result in part (c) say about the first number in part (a)?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> $12\times 16\times 2\times 2.5\text{ GHz} = 960$ GFLOPS. Counting a fused multiply-add as two operations doubles it to 1,920 GFLOPS.</p>
+        <p><strong>(b)</strong> With 16 lanes: $\lfloor 1000/16\rfloor = 62$ vector iterations cover 992 elements, and $1000 \bmod 16 = 8$ scalar iterations finish the rest. Add instructions: $62 + 8 = 70$, against 1000 for a scalar loop, a reduction of $1000/70 = 14.3$ times (not 16, because of the tail). With 8 lanes: $\lfloor 1000/8\rfloor = 125$ vector iterations and $1000 \bmod 8 = 0$ scalar iterations, so 125 add instructions.</p>
+        <p><strong>(c)</strong> Bandwidth: $6\times 8\text{ B}\times 4.8\text{ GT/s} = 230.4$ GB/s. Each element moves $3\times 4\text{ B} = 12$ bytes, so the limit is $230.4/12 = 19.2$ billion elements per second. One add per element means 19.2 GFLOPS, which is $19.2/960 = 2\%$ of the peak.</p>
+        <p><strong>(d)</strong> The peak counts only arithmetic units and assumes the data is already in registers. A loop with no data reuse is limited by memory bandwidth, so it uses 2% of the arithmetic capability. The peak is reachable only when each byte fetched feeds many operations (for example, a tiled matrix multiply), or when the data stays in cache.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>The scalar tail is $n \bmod \text{lanes}$, not "the last vector iteration is partial". The number of lanes changes the tail: 8 scalar iterations for 16-wide vectors, 0 for 8-wide vectors. Also remember that the peak formula multiplies all four factors: cores, lanes, units and clock.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 4: Choosing an interconnect</h4>
+      <p>Use the cost model from <a href="#topologies-compared">the topology comparison</a> to fill in the table for $P = 16$ nodes
+      (the mesh and torus are 4&times;4). Count each link once; a crossbar costs one switch per crossing.
+      Row 1 is done as an example.</p>
+      <div class="table-wrap"><table>
+        <tr><th>Topology</th><th>Links or switches</th><th>Worst-case hops</th><th>Bandwidth per processor</th></tr>
+        <tr><td>Bus</td><td>1 shared set of wires</td><td>1</td><td>1/16 of the bus</td></tr>
+        <tr><td>Ring</td><td></td><td></td><td></td></tr>
+        <tr><td>4&times;4 mesh</td><td></td><td></td><td></td></tr>
+        <tr><td>4&times;4 torus</td><td></td><td></td><td></td></tr>
+        <tr><td>16&times;16 crossbar</td><td></td><td></td><td></td></tr>
+      </table></div>
+      <ol type="a">
+        <li>Complete the table.</li>
+        <li>Now take $P = 256$ (a 16&times;16 mesh or torus). Give the worst-case hops of the ring, mesh and torus, and the crossbar's switch count.</li>
+        <li>Choose a topology for each of these systems and give one reason: (i) four processors that use snooping coherence, (ii) a pod of 256 accelerator chips, (iii) 16 cores sharing sliced cache banks on one chip.</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Ring: each of 16 nodes has two neighbors, so 16 links, and the farthest node is half way round, 8 hops. Mesh: 4 rows with 3 horizontal links and 4 columns with 3 vertical links, $4\times 3 + 4\times 3 = 24$ links, and the corner-to-corner distance is $3 + 3 = 6$ hops. Torus: the wraparound adds one link per row and per column, $24 + 8 = 32$ links (that is $2P$), and no node is more than 2 hops from another in each dimension, so $2 + 2 = 4$ hops. Crossbar: $16^2 = 256$ switches, and any processor reaches any free memory in one step while all 16 can transfer at once, so the bandwidth per processor is constant.</p>
+        <div class="table-wrap"><table>
+          <tr><th>Topology</th><th>Links or switches</th><th>Worst-case hops</th><th>Bandwidth per processor</th></tr>
+          <tr><td>Bus</td><td>1 shared set of wires</td><td>1</td><td>1/16 of the bus</td></tr>
+          <tr><td>Ring</td><td>16 links</td><td>8</td><td>constant</td></tr>
+          <tr><td>4&times;4 mesh</td><td>24 links</td><td>6</td><td>constant</td></tr>
+          <tr><td>4&times;4 torus</td><td>32 links</td><td>4</td><td>constant</td></tr>
+          <tr><td>16&times;16 crossbar</td><td>256 switches</td><td>1</td><td>constant</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> Ring: $256/2 = 128$ hops. Mesh: $15 + 15 = 30$ hops. Torus: $8 + 8 = 16$ hops. Crossbar: $256^2 = 65{,}536$ switches, which is 256 times the 16-node cost because $P$ grew 16 times and the cost grows as $P^2$. The torus uses only $2\times 256 = 512$ links.</p>
+        <p><strong>(c)</strong> (i) A bus: it is the only topology with ordered broadcast, which snooping needs, and at 4 processors its shared bandwidth is still adequate. (ii) A torus (or mesh): the cost grows as $f(P)$ with a fixed number of links per chip, and latency grows only as $f(\sqrt{P})$, which large training jobs with neighbor and collective traffic can tolerate. A crossbar would need 65,536 switches. (iii) A crossbar is reasonable here: 256 switches is cheap, one hop gives uniform latency to every bank, and all cores can access different banks at the same time. A ring or mesh would also be defensible if the wiring cost on the die matters more than latency, as long as the reason is stated.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Forgetting the wraparound links. They halve the worst-case distance in each dimension (a 16&times;16 torus has diameter 16, the mesh 30), at the cost of $2k$ extra links in a $k\times k$ grid. Also, the "per processor" bandwidth of a crossbar is constant only when processors target different memories.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 5: Who places the data?</h4>
+      <p>Classify each machine along the two axes of the <a href="#mimd-taxonomy">MIMD taxonomy</a>: hardware (UMA or NUMA) and software model (shared memory or message passing).</p>
+      <div class="table-wrap"><table>
+        <tr><th>Machine</th><th>Hardware</th><th>Software</th></tr>
+        <tr><td>A 4-core laptop chip with one memory controller</td><td></td><td></td></tr>
+        <tr><td>A 2-socket server where each socket has its own DRAM channels, running one OS</td><td></td><td></td></tr>
+        <tr><td>A 1,024-node machine with physically distributed memory but one global address space</td><td></td><td></td></tr>
+      </table></div>
+      <p>On the 2-socket server, local memory takes 90 ns and the other socket's memory takes 150 ns. A program runs 16 threads, 8 on each socket, and each thread reads only its own 1/16 slice of a shared 8 GB array, uniformly.</p>
+      <ol type="a">
+        <li>Complete the table.</li>
+        <li>The OS placed the whole array in socket 0's memory. What is the average memory latency over all 16 threads? What is it if each thread's slice is placed in the memory of the socket that runs it?</li>
+        <li>Who must arrange the better placement on a NUMA machine, and would a UMA machine need it?</li>
+        <li>Now run the same computation on two nodes with separate memories using MPI. What must the program do when a thread needs an element from the other node's half?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong></p>
+        <div class="table-wrap"><table>
+          <tr><th>Machine</th><th>Hardware</th><th>Software</th></tr>
+          <tr><td>4-core laptop chip, one memory controller</td><td>UMA: every core sees the same latency to memory</td><td>Shared memory</td></tr>
+          <tr><td>2-socket server</td><td>NUMA: local memory is faster than the other socket's</td><td>Shared memory: one address space, ordinary loads and stores</td></tr>
+          <tr><td>1,024-node machine, one global address space</td><td>NUMA: physically distributed</td><td>Shared memory (this is distributed shared memory)</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> With everything in socket 0, the 8 threads on socket 0 see 90 ns and the 8 threads on socket 1 see 150 ns. The average is $(8\times 90 + 8\times 150)/16 = 120$ ns. With each slice on its own thread's socket, every access is local: 90 ns, which is $120/90 = 1.33$ times lower. (If 10% of the accesses were still remote, the average would be $0.9\times 90 + 0.1\times 150 = 96$ ns.)</p>
+        <p><strong>(c)</strong> On a NUMA machine, placement is a job for software: the operating system and the programmer decide which socket's memory holds each page and which threads run where. On a UMA machine every access has the same latency, so placement does not matter for latency (though contention in the interconnect still grows with size).</p>
+        <p><strong>(d)</strong> In a message-passing machine each node has its own private address space, so a thread cannot load the other node's element. The program must explicitly send the data (the owner sends, the other node receives) before it can use it. That makes the communication visible and forces the programmer to optimize it, and the hardware needs no coherence, but the programming model is harder than ordinary loads and stores.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>UMA/NUMA and shared memory/message passing are independent axes. The 1,024-node machine in the table is NUMA <em>and</em> shared memory: distributed shared memory has distributed hardware but one logical address space.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 6: Tracing stale copies</h4>
+      <p>Two cores each have a private write-back cache, and there is no coherence mechanism (see the
+      <a href="#coherence-problem">coherence problem</a>). Memory starts with <code>X = 10</code> and neither cache holds X. A read that misses
+      loads the block from memory. A write updates only the writer's own cache.</p>
+      <ol type="a">
+        <li>Fill in the table. Row 1 is done as an example. In the last column, give the value the program should see (the most recent write by either core).</li>
+        <li>Which reads return a stale value, and why?</li>
+        <li>After step 7, memory holds 10. What can happen to the final value in memory when the two dirty lines are evicted?</li>
+        <li>What would a coherence mechanism have to do at step 3, and what would the read at step 4 then do?</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>#</th><th>Operation</th><th>C0 cache (X)</th><th>C1 cache (X)</th><th>Memory (X)</th><th>Value returned</th><th>Value it should return</th></tr>
+        <tr><td>1</td><td>C0 reads X</td><td>10</td><td>not present</td><td>10</td><td>10</td><td>10</td></tr>
+        <tr><td>2</td><td>C1 reads X</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>3</td><td>C0 writes X = 20</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>4</td><td>C1 reads X</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>5</td><td>C0 reads X</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>6</td><td>C1 writes X = 30</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>7</td><td>C0 reads X</td><td></td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong></p>
+        <div class="table-wrap"><table>
+          <tr><th>#</th><th>Operation</th><th>C0 cache (X)</th><th>C1 cache (X)</th><th>Memory (X)</th><th>Value returned</th><th>Value it should return</th></tr>
+          <tr><td>1</td><td>C0 reads X</td><td>10</td><td>not present</td><td>10</td><td>10</td><td>10</td></tr>
+          <tr><td>2</td><td>C1 reads X</td><td>10</td><td>10</td><td>10</td><td>10</td><td>10</td></tr>
+          <tr><td>3</td><td>C0 writes X = 20</td><td>20 (dirty)</td><td>10</td><td>10</td><td>none</td><td>none</td></tr>
+          <tr><td>4</td><td>C1 reads X</td><td>20 (dirty)</td><td>10</td><td>10</td><td><strong>10</strong> (hit)</td><td>20</td></tr>
+          <tr><td>5</td><td>C0 reads X</td><td>20 (dirty)</td><td>10</td><td>10</td><td>20 (hit)</td><td>20</td></tr>
+          <tr><td>6</td><td>C1 writes X = 30</td><td>20 (dirty)</td><td>30 (dirty)</td><td>10</td><td>none</td><td>none</td></tr>
+          <tr><td>7</td><td>C0 reads X</td><td>20 (dirty)</td><td>30 (dirty)</td><td>10</td><td><strong>20</strong> (hit)</td><td>30</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> The reads in steps 4 and 7 are stale. In step 4, C1 still holds the 10 it loaded in step 2 and hits on it. C0's write in step 3 stayed in C0's cache, so nothing told C1 (or memory). In step 7 the same happens in the other direction: C0 hits on its own 20, unaware of C1's write of 30. Step 5 is correct only because C0 reads its own last write.</p>
+        <p><strong>(c)</strong> Both dirty lines hold different values, and memory holds neither. Whichever line is written back last wins. If C1's line (30) is evicted first and C0's line (20) after it, memory ends up with 20 and the most recent write is lost. This breaks write serialization: the two writes to X must take effect in the same order everywhere.</p>
+        <p><strong>(d)</strong> At step 3 the protocol must remove or update C1's copy (for example, invalidate it), so that C1 can no longer hit on the old 10. Then the read in step 4 misses in C1, and the block is supplied with the value 20 by C0's cache (or by memory after C0 writes it back). Invalidation works easily on a bus, because every cache sees every request in the same order, which is why <a href="07-coherence-consistency.html">Chapter 7</a> starts with snooping.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>A cache hit is not evidence of a correct value. In step 4 the read hits and returns quickly, but the data is wrong. Check each read against the most recent write by <em>any</em> core, not against what is in the reader's own cache.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 7: How many cores are worth it?</h4>
+      <p>A program is 95% parallel. Use <a href="#amdahl">Amdahl's law</a> and the parallel efficiency $E(N) = \text{Speedup}(N)/N$.</p>
+      <ol type="a">
+        <li>Compute the speedup and efficiency on 8, 32 and 64 cores, and the limit with unlimited cores.</li>
+        <li>What is the largest number of cores that keeps the efficiency at or above 50%? What speedup does it give, and what fraction of the limit is that?</li>
+        <li>The 32-core run could be improved in two ways: double the cores to 64, or rewrite the algorithm so that the serial fraction is halved to 2.5%. Compare the speedups on 32 cores.</li>
+        <li>Which improvement do you recommend, and why?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> With $F = 0.95$, $\text{Speedup}(N) = 1/(0.05 + 0.95/N)$.</p>
+        <div class="table-wrap"><table>
+          <tr><th>Cores $N$</th><th class="num">Speedup</th><th class="num">Efficiency</th></tr>
+          <tr><td>8</td><td class="num">$1/(0.05 + 0.11875) = 5.93$</td><td class="num">74%</td></tr>
+          <tr><td>32</td><td class="num">$1/(0.05 + 0.02969) = 12.55$</td><td class="num">39%</td></tr>
+          <tr><td>64</td><td class="num">$1/(0.05 + 0.01484) = 15.42$</td><td class="num">24%</td></tr>
+        </table></div>
+        <p>The limit is $1/0.05 = 20\times$.</p>
+        <p><strong>(b)</strong> $E(N) = 1/(N(1-F) + F) = 1/(0.05N + 0.95)$. Setting $E \ge 0.5$ gives $0.05N + 0.95 \le 2$, so $N \le 21$. At $N = 21$ the speedup is $1/(0.05 + 0.95/21) = 10.5$, exactly half of 21, which is $10.5/20 = 52.5\%$ of the limit.</p>
+        <p><strong>(c)</strong> Doubling the cores to 64 gives 15.42, which is $15.42/12.55 = 1.23$ times better. Halving the serial fraction to 0.025 on 32 cores gives $1/(0.025 + 0.975/32) = 18.03$, which is $18.03/12.55 = 1.44$ times better. It also lifts the limit from 20 to 40.</p>
+        <p><strong>(d)</strong> Reduce the serial fraction. At 32 cores the efficiency is already 39%, so doubling the hardware buys only 23% and leaves most cores idle, while the rewrite buys 44% on the hardware already there and raises the ceiling. It costs engineering effort rather than silicon, and it is the only option that moves the ceiling.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Efficiency is speedup divided by the number of cores, not by the limit. A speedup of 10.5 on 21 cores is 50% efficient but is 52.5% of the ceiling of 20. These are different measures, and the first one falls with every core you add.</p></div>
+      </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>

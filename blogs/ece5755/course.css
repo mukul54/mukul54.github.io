@@ -1,0 +1,179 @@
+/* ECE 5755 course notes */
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: #f5f0eb;
+    color: #2b2b2b;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-size: 17px;
+    line-height: 1.7;
+}
+
+a { color: #2a5db0; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.layout {
+    display: grid;
+    grid-template-columns: 250px minmax(0, 860px);
+    gap: 32px;
+    justify-content: center;
+    padding: 32px 20px 80px;
+}
+
+/* chapter sidebar */
+.sidebar {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    font-size: 0.86em;
+    line-height: 1.45;
+}
+.sidebar .course-title {
+    font-family: Georgia, serif;
+    font-size: 1.15em;
+    color: #222;
+    margin: 6px 0 4px;
+}
+.sidebar .course-sub { color: #777; margin-bottom: 16px; }
+.sidebar ol { list-style: none; margin: 0; padding: 0; }
+.sidebar li { margin: 0; }
+.sidebar li a {
+    display: block;
+    padding: 6px 10px;
+    border-left: 2px solid transparent;
+    color: #444;
+}
+.sidebar li a:hover { background: rgba(0, 0, 0, 0.04); text-decoration: none; }
+.sidebar li a.current { border-left-color: #2a5db0; color: #111; font-weight: 600; background: rgba(42, 93, 176, 0.06); }
+.sidebar .num { color: #999; display: inline-block; min-width: 1.6em; }
+.sidebar .group { color: #999; text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.8em; margin: 16px 10px 4px; }
+.back-link { color: #666; font-size: 0.95em; }
+
+/* article */
+article {
+    background: #fff;
+    border-radius: 4px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    padding: 44px 56px 56px;
+}
+.kicker { color: #8a6d3b; font-size: 0.85em; letter-spacing: 0.06em; text-transform: uppercase; }
+h1, h2, h3, h4 { font-family: Georgia, 'Times New Roman', serif; font-weight: 500; color: #1d1d1d; line-height: 1.3; }
+h1 { font-size: 2.2em; margin: 6px 0 10px; }
+h2 { font-size: 1.6em; margin: 2.2em 0 0.6em; padding-bottom: 6px; border-bottom: 1px solid #e6e1da; }
+h3 { font-size: 1.25em; margin: 1.7em 0 0.5em; }
+h4 { font-size: 1.05em; margin: 1.4em 0 0.4em; }
+.lede { font-size: 1.08em; color: #555; margin-bottom: 1.5em; }
+p { margin: 0 0 1em; }
+ul, ol { margin: 0 0 1em; padding-left: 1.5em; }
+li { margin-bottom: 0.35em; }
+strong { color: #111; }
+hr { border: 0; border-top: 1px solid #e6e1da; margin: 2em 0; }
+
+code {
+    font-family: 'SFMono-Regular', Menlo, Consolas, monospace;
+    font-size: 0.86em;
+    background: #f4f2ef;
+    padding: 1px 5px;
+    border-radius: 3px;
+}
+pre {
+    background: #f8f7f5;
+    border: 1px solid #e6e1da;
+    border-radius: 4px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    line-height: 1.5;
+    margin: 0 0 1.2em;
+}
+pre code { background: none; padding: 0; font-size: 0.84em; }
+
+/* in-page contents */
+.toc {
+    background: #faf8f5;
+    border: 1px solid #ece6dd;
+    border-radius: 4px;
+    padding: 14px 20px;
+    margin: 0 0 1.8em;
+    font-size: 0.92em;
+}
+.toc .toc-title { font-weight: 600; margin-bottom: 4px; color: #555; }
+.toc ol { margin: 0; padding-left: 1.3em; columns: 2; column-gap: 32px; }
+.toc li { margin: 2px 0; break-inside: avoid; }
+
+/* callouts */
+.box { border-left: 4px solid; border-radius: 3px; padding: 12px 16px; margin: 1.2em 0 1.4em; }
+.box > :last-child { margin-bottom: 0; }
+.box .box-title { font-weight: 600; margin-bottom: 4px; display: block; }
+.key { background: #f1f5fc; border-color: #2a5db0; }
+.example { background: #f6f9f2; border-color: #5c8a3a; }
+.tip { background: #fdf7ec; border-color: #c08a2c; }
+.lab { background: #f7f2fa; border-color: #7d5a9e; }
+
+/* tables */
+.table-wrap { overflow-x: auto; margin: 0 0 1.3em; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+th, td { border: 1px solid #e3ddd4; padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: #f6f3ef; font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+caption { caption-side: bottom; color: #777; font-size: 0.88em; padding-top: 6px; text-align: left; }
+
+/* figures */
+figure { margin: 1.5em 0; text-align: center; }
+figure svg, figure img { max-width: 100%; height: auto; }
+figcaption { color: #666; font-size: 0.88em; margin-top: 8px; text-align: left; }
+svg text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; }
+
+/* chapter cards on the course home */
+.chapters { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; margin: 1em 0 2em; }
+.card { border: 1px solid #e6e1da; border-radius: 4px; padding: 14px 16px; background: #fdfcfa; color: inherit; display: block; }
+.card:hover { border-color: #2a5db0; text-decoration: none; }
+.card .card-num { color: #8a6d3b; font-size: 0.8em; letter-spacing: 0.05em; text-transform: uppercase; }
+.card .card-title { font-family: Georgia, serif; font-size: 1.1em; color: #1d1d1d; margin: 2px 0 4px; }
+.card .card-desc { font-size: 0.88em; color: #666; line-height: 1.5; }
+
+/* prev / next */
+.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 3em; padding-top: 1.2em; border-top: 1px solid #e6e1da; font-size: 0.95em; }
+.pager a { max-width: 48%; }
+.pager .label { display: block; color: #999; font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; }
+
+/* cheatsheet */
+.cheat { columns: 2; column-gap: 28px; font-size: 0.9em; line-height: 1.55; }
+.cheat section { break-inside: avoid; margin-bottom: 18px; }
+.cheat h3 { margin: 0 0 6px; font-size: 1.1em; }
+.cheat ul { margin: 0; padding-left: 1.2em; }
+.cheat li { margin-bottom: 3px; }
+
+@media (max-width: 1100px) {
+    .layout { grid-template-columns: minmax(0, 1fr); max-width: 900px; margin: 0 auto; }
+    .sidebar { position: static; max-height: none; }
+    .sidebar ol { columns: 2; }
+}
+@media (max-width: 700px) {
+    body { font-size: 16px; }
+    article { padding: 26px 20px 36px; }
+    .toc ol, .sidebar ol, .cheat { columns: 1; }
+}
+@media print {
+    body { background: #fff; }
+    .sidebar, .pager { display: none; }
+    .layout { display: block; padding: 0; }
+    article { box-shadow: none; padding: 0; }
+}
+
+/* practice questions */
+details.qa { border: 1px solid #e6e1da; border-radius: 4px; padding: 8px 14px; margin: 0 0 10px; background: #fdfcfa; }
+details.qa summary { cursor: pointer; font-weight: 500; }
+details.qa[open] summary { margin-bottom: 6px; }
+details.qa > :last-child { margin-bottom: 0; }
+
+/* wide display equations scroll instead of overflowing on narrow screens */
+mjx-container[display="true"] { overflow-x: auto; overflow-y: hidden; max-width: 100%; padding: 2px 0; }
+
+/* quiz-style problems: statement visible, answer hidden */
+.quiz-problem { border: 1px solid #e6e1da; border-left: 4px solid #8a6d3b; border-radius: 4px; padding: 6px 18px 12px; margin: 0 0 18px; background: #fffdf9; }
+.quiz-problem h4 { margin: 10px 0 6px; }
+.quiz-problem ol[type="a"] { margin-bottom: 0.7em; }
+.quiz-problem details.qa { margin: 10px 0 0; background: #fff; }

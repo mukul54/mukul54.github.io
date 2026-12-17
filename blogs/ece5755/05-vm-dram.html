@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Virtual memory and DRAM - ECE 5755 Notes</title>
+    <meta name="description" content="Virtual memory, page tables, TLBs, VIPT caches and huge pages, followed by DRAM cells, timing, organization, bandwidth, HBM and CXL.">
+    <link rel="stylesheet" href="course.css">
+    <script>window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true }, options: { skipHtmlTags: { '[+]': ['svg'] } } };</script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar"></nav>
+<article>
+    <div class="kicker">Chapter 5 &middot; Lectures 11 to 13</div>
+    <h1>Virtual memory and DRAM</h1>
+    <p class="lede">This chapter follows a load from the moment the core issues a virtual address to the moment bits come off a DRAM chip. The first half covers virtual memory: page tables, the TLB, how translation overlaps with the L1 cache, and why page size matters so much for modern workloads. The second half covers DRAM: why its cells force a particular access protocol, how chips, banks, ranks and channels are organized to keep the data pins busy, and why bandwidth rather than latency now limits many programs, from servers to LLM inference.</p>
+    <div class="toc" id="toc"></div>
+
+    <p><a href="04-caches.html">Chapter 4</a> built the cache hierarchy around four questions: where a block can be placed, how it is found, which block is replaced on a miss, and what happens on a write. Two things were left implicit there. The addresses a program generates are not the addresses the cache and memory actually use, and the "main memory" behind the last-level cache is a complicated device in its own right. This chapter fills in both.</p>
+
+    <h2 id="why-vm">Why virtual memory</h2>
+
+    <p>Every load and store in a program names a <strong>virtual address (VA)</strong>. Physical memory is accessed with a <strong>physical address (PA)</strong>. Something has to translate one into the other on every access, which seems like an expensive thing to do. The reason we pay for it has changed over time.</p>
+
+    <p>The <strong>original motivation</strong> was to let main memory act as a cache for secondary storage. Physical memory used to be expensive and small, so large programs did not fit. Programmers wrote <strong>overlays</strong>, code that explicitly loaded different parts of the program from disk into the same memory region at different times. This was a programming nightmare, and the resulting code was tied to the memory size of a particular product. Virtual memory automated that job.</p>
+
+    <p>The <strong>current motivation</strong> is the indirection itself. Physical memories are now large, but having the OS and hardware sit between the program's addresses and the real ones gives several features for free: multiprogramming (many processes share one physical memory), sharing (two processes can map the same physical page), relocation, protection, and memory-mapped files and network buffers.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 330" width="720" role="img" aria-label="Four virtual pages A to D mapped to scattered physical frames, with page D on disk">
+        <defs>
+          <marker id="c5-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <text x="130" y="45" text-anchor="middle" font-size="14" fill="#333" font-weight="600">Virtual address space</text>
+        <g font-size="13" fill="#333">
+          <rect x="70" y="60" width="120" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="130" y="85" text-anchor="middle">A</text>
+          <rect x="70" y="100" width="120" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="130" y="125" text-anchor="middle">B</text>
+          <rect x="70" y="140" width="120" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="130" y="165" text-anchor="middle">C</text>
+          <rect x="70" y="180" width="120" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="130" y="205" text-anchor="middle">D</text>
+          <text x="62" y="84" text-anchor="end">0</text>
+          <text x="62" y="124" text-anchor="end">4K</text>
+          <text x="62" y="164" text-anchor="end">8K</text>
+          <text x="62" y="204" text-anchor="end">12K</text>
+        </g>
+        <text x="500" y="38" text-anchor="middle" font-size="14" fill="#333" font-weight="600">Physical memory</text>
+        <g font-size="13" fill="#333">
+          <rect x="440" y="50" width="120" height="30" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <rect x="440" y="80" width="120" height="30" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+          <text x="500" y="100" text-anchor="middle">C</text>
+          <rect x="440" y="110" width="120" height="30" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <rect x="440" y="140" width="120" height="30" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <rect x="440" y="170" width="120" height="30" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+          <text x="500" y="190" text-anchor="middle">A</text>
+          <rect x="440" y="200" width="120" height="30" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <rect x="440" y="230" width="120" height="30" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+          <text x="500" y="250" text-anchor="middle">B</text>
+          <rect x="440" y="260" width="120" height="30" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <text x="432" y="70" text-anchor="end">0</text>
+          <text x="432" y="100" text-anchor="end">4K</text>
+          <text x="432" y="130" text-anchor="end">8K</text>
+          <text x="432" y="160" text-anchor="end">12K</text>
+          <text x="432" y="190" text-anchor="end">16K</text>
+          <text x="432" y="220" text-anchor="end">20K</text>
+          <text x="432" y="250" text-anchor="end">24K</text>
+          <text x="432" y="280" text-anchor="end">28K</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5" fill="none">
+          <line x1="190" y1="80" x2="398" y2="185" marker-end="url(#c5-arrow)"/>
+          <line x1="190" y1="120" x2="398" y2="245" marker-end="url(#c5-arrow)"/>
+          <line x1="190" y1="160" x2="398" y2="95" marker-end="url(#c5-arrow)"/>
+          <line x1="130" y1="220" x2="130" y2="252" marker-end="url(#c5-arrow)"/>
+        </g>
+        <g>
+          <path d="M80,262 L80,302 A50,10 0 0 0 180,302 L180,262" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+          <ellipse cx="130" cy="262" rx="50" ry="10" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+          <text x="130" y="292" text-anchor="middle" font-size="13" fill="#333">D (on disk)</text>
+        </g>
+        <text x="600" y="150" font-size="12" fill="#333">contiguous virtual</text>
+        <text x="600" y="166" font-size="12" fill="#333">pages land in</text>
+        <text x="600" y="182" font-size="12" fill="#333">scattered frames</text>
+      </svg>
+      <figcaption>Figure 1. A process sees pages A to D at contiguous virtual addresses. In physical memory, C sits at 4K, A at 16K and B at 24K, while D is not resident at all and lives on disk.</figcaption>
+    </figure>
+
+    <h3>Virtual memory as a cache</h3>
+
+    <p>The cleanest way to understand virtual memory is as one more level of the memory hierarchy, with main memory acting as a cache for disk. The vocabulary changes but the ideas carry over: a cache block becomes a <strong>page</strong>, and a cache miss becomes a <strong>page fault</strong> (also called an address fault). Both kinds of address are split into a page number and a <strong>page offset</strong>. On the virtual side the page number is the <strong>virtual page number (VPN)</strong>, and on the physical side it is the <strong>physical page number (PPN)</strong>. <strong>Address translation</strong> maps VPN to PPN; the offset passes through unchanged, because a page is moved as a whole.</p>
+
+    <p>The parameters, however, are wildly different from an L1 cache, and those differences explain every design choice that follows.</p>
+
+    <div class="table-wrap"><table>
+      <caption>First-level cache versus virtual memory, as given in lecture. The cache miss-penalty row and its access-time sub-row are reproduced as printed, although the ranges look inconsistent.</caption>
+      <tr><th>Parameter</th><th>First-level cache</th><th>Virtual memory</th></tr>
+      <tr><td>Block (page) size</td><td>16 to 128 bytes</td><td>4 KB to 64 KB</td></tr>
+      <tr><td>Hit time</td><td>1 to 3 clock cycles</td><td>50 to 150 clock cycles</td></tr>
+      <tr><td>Miss penalty</td><td>8 to 15 clock cycles</td><td>1M to 10M clock cycles</td></tr>
+      <tr><td>&nbsp;&nbsp;(access time)</td><td>(6 to 130 clock cycles)</td><td>(0.8M to 8M clock cycles)</td></tr>
+      <tr><td>&nbsp;&nbsp;(transfer time)</td><td>(2 to 20 clock cycles)</td><td>(0.2M to 2M clock cycles)</td></tr>
+      <tr><td>Miss rate</td><td>0.1% to 10%</td><td>0.00001% to 0.001%</td></tr>
+      <tr><td>Address mapping</td><td>25 to 45-bit PA to 14 to 20-bit cache address</td><td>32 to 64-bit VA to 25 to 45-bit PA</td></tr>
+      <tr><td>Replacement policy</td><td>Hardware</td><td>Software</td></tr>
+      <tr><td>Total size</td><td>Independent of address space</td><td>Processor address space</td></tr>
+      <tr><td>Backing store</td><td>Level 2 cache</td><td>Physical disk</td></tr>
+    </table></div>
+
+    <h3>The mapping is done by the OS and hardware</h3>
+
+    <p>Processes never perform the VPN-to-PPN mapping themselves; the OS and hardware do. The same VPN in two different processes maps to two different PPNs, and that single fact provides three properties. <strong>Protection</strong>: a process cannot even name another process's physical memory. <strong>Programming simplicity</strong>: each process behaves as if it were alone in the machine. <strong>Relocation</strong>: a program can run anywhere in physical memory, its pages need not be physically contiguous, and a page can be written out to disk and later brought back to a different physical frame without the program noticing.</p>
+
+    <h3>The four cache questions, answered for pages</h3>
+
+    <p>Applying Chapter 4's four questions to virtual memory gives these answers:</p>
+    <ul>
+      <li><strong>Placement: fully associative.</strong> Any virtual page can go in any physical frame.</li>
+      <li><strong>Identification: address translation</strong>, through one or more levels of page tables.</li>
+      <li><strong>Replacement: sophisticated LRU approximations plus working-set tracking</strong>, done in software by the OS.</li>
+      <li><strong>Write strategy: always write-back with write-allocate.</strong></li>
+    </ul>
+
+    <p>All four answers come from the cost of a miss. The backing store for main memory is a flash SSD or a hard disk. DRAM takes about 50 to 100 ns, which is already hundreds of CPU cycles. A flash SSD takes about 50 to 100 &micro;s, roughly 1,000 times slower than DRAM, and a hard disk about 10 ms, roughly 100,000 times slower than DRAM. A page fault is therefore extremely expensive and must be avoided at almost any cost. Fully associative placement and a clever software replacement policy minimize the miss rate; the OS can afford to run a real algorithm when each miss costs millions of cycles. Write-back avoids sending every store to the disk. Large pages (4 KB to 16 KB) amortize the high fixed cost of each disk access over many bytes.</p>
+
+    <h2 id="translation">Address translation and page tables</h2>
+
+    <p>The OS records each process's mapping in a <strong>page table</strong>. Each process has its own page table, and the OS knows where each one lives. In its simplest form the page table is an array of <strong>page table entries (PTEs)</strong> with one entry per virtual page, indexed by VPN. A PTE holds:</p>
+    <ul>
+      <li>the <strong>physical page number</strong> the virtual page maps to;</li>
+      <li><strong>permissions</strong> (read, write, execute, user or kernel);</li>
+      <li>a <strong>dirty bit</strong>, set when the page has been written, so the OS knows it must be written back before the frame is reused;</li>
+      <li>a <strong>valid</strong> (present) bit and a <strong>referenced</strong> bit, the latter used by the OS to approximate LRU.</li>
+    </ul>
+    <p>A PTE is about 4 bytes on a 32-bit system and 8 bytes on x86-64.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 340" width="720" role="img" aria-label="Translation: the VPN indexes the page table, the PTE supplies the PPN, the page offset passes through">
+        <defs>
+          <marker id="c5-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <text x="190" y="55" text-anchor="end" font-size="13" fill="#333">Virtual address</text>
+        <rect x="200" y="30" width="240" height="40" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="320" y="55" text-anchor="middle" font-size="13" fill="#333">Virtual page number (VPN)</text>
+        <rect x="440" y="30" width="160" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="520" y="55" text-anchor="middle" font-size="13" fill="#333">Page offset</text>
+
+        <rect x="20" y="120" width="100" height="44" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="70" y="139" text-anchor="middle" font-size="12" fill="#333">Page-table base</text>
+        <text x="70" y="155" text-anchor="middle" font-size="12" fill="#333">(e.g. CR3)</text>
+        <line x1="120" y1="142" x2="138" y2="142" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr2)"/>
+
+        <rect x="140" y="110" width="240" height="20" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="155" y="124">V</text><text x="195" y="124">Perm</text><text x="235" y="124">D</text><text x="265" y="124">R</text><text x="330" y="124">PPN</text>
+        </g>
+        <g fill="#fff" stroke="#888" stroke-width="1">
+          <rect x="140" y="130" width="240" height="20"/>
+          <rect x="140" y="150" width="240" height="20"/>
+          <rect x="140" y="190" width="240" height="20"/>
+          <rect x="140" y="210" width="240" height="20"/>
+          <rect x="140" y="230" width="240" height="20"/>
+        </g>
+        <rect x="140" y="170" width="240" height="20" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="155" y="184">1</text><text x="195" y="184">R/W</text><text x="235" y="184">0</text><text x="265" y="184">1</text><text x="330" y="184">PPN</text>
+        </g>
+        <text x="260" y="268" text-anchor="middle" font-size="12" fill="#333">Page table (one per process)</text>
+
+        <line x1="300" y1="70" x2="300" y2="107" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr2)"/>
+        <text x="308" y="94" font-size="12" fill="#333">VPN indexes the table</text>
+
+        <polyline points="380,180 410,180 410,277" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr2)"/>
+        <line x1="520" y1="70" x2="520" y2="277" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr2)"/>
+        <text x="528" y="180" font-size="12" fill="#333">copied unchanged</text>
+
+        <text x="270" y="305" text-anchor="end" font-size="13" fill="#333">Physical address</text>
+        <rect x="280" y="280" width="160" height="40" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="360" y="305" text-anchor="middle" font-size="13" fill="#333">PPN</text>
+        <rect x="440" y="280" width="160" height="40" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="520" y="305" text-anchor="middle" font-size="13" fill="#333">Page offset</text>
+
+        <text x="20" y="196" font-size="12" fill="#333">Each PTE holds:</text>
+        <text x="20" y="212" font-size="12" fill="#333">valid, perms,</text>
+        <text x="20" y="228" font-size="12" fill="#333">dirty, ref., PPN</text>
+      </svg>
+      <figcaption>Figure 2. Single-level translation. The VPN selects a PTE in the current process's page table; the PTE supplies the PPN, and the page offset is copied straight into the physical address.</figcaption>
+    </figure>
+
+    <p>The field widths follow directly from the sizes involved:</p>
+    $$\begin{aligned}\text{offset bits} &amp;= \log_2(\text{page size})\\ \text{VPN bits} &amp;= \text{VA bits} - \text{offset bits}\\ \text{PPN bits} &amp;= \log_2(\text{physical memory size}) - \text{offset bits}\end{aligned}$$
+
+    <div class="box example"><span class="box-title">Worked example: field widths for a 32-bit machine</span>
+      <p>Take 4 KB pages, a 32-bit machine and 64 MB of physical memory.</p>
+      <ul>
+        <li>Page offset: $\log_2(4\text{ KB}) = \log_2 2^{12} = 12$ bits.</li>
+        <li>Virtual address: 32 bits, so the VPN has $32 - 12 = 20$ bits, which means $2^{20}$ = 1M virtual pages.</li>
+        <li>Physical address: $\log_2(64\text{ MB}) = \log_2 2^{26} = 26$ bits, so the PPN has $26 - 12 = 14$ bits, which means 16K physical frames.</li>
+      </ul>
+    </div>
+
+    <p>A single flat table has an obvious problem. Its size depends on the size of the virtual address space, not on how much memory the process actually uses:</p>
+    $$\text{flat page-table size} = \frac{2^{\text{VA bits}}}{\text{page size}}\times \text{PTE size}$$
+    <p>For a 32-bit VA, 4 KB pages and 4-byte PTEs this is $2^{20}\times 4\text{ B} = 4$ MB per process, even for a process that touches a few pages. For a 48-bit VA with 8-byte PTEs it would be $2^{36}\times 8$ B = 512 GB, which is impossible. The fix is the multilevel page table, covered after a look at what happens when a PTE says the page is not there.</p>
+
+    <h2 id="page-faults">Page faults, demand paging and copy-on-write</h2>
+
+    <p>A <strong>page fault</strong> occurs when the PTE for an accessed page says "not present". The hardware cannot complete the access, so it <strong>traps to the OS</strong>, which fixes things up and restarts the faulting instruction. Page faults are not only for pages evicted to disk; modern operating systems use them deliberately.</p>
+
+    <p><strong>Demand paging</strong> maps pages lazily and allocates physical memory only on first touch. A call such as <code>malloc(1 GB)</code> costs almost nothing when it returns, because the OS has only reserved virtual addresses. Each page gets a physical frame the first time the program touches it, through a page fault. Faults come in two sizes. A <strong>minor fault</strong> is one where the page is already in memory (or just needs a zeroed frame) and the OS only has to fix the PTE; it costs about 1 &micro;s. A <strong>major fault</strong> must read the page from SSD or disk and costs 100 &micro;s to 10 ms.</p>
+
+    <p><strong>Copy-on-write (COW)</strong> lets processes share a physical frame until one of them writes to it. After <code>fork()</code>, the parent's and child's page tables both point to the same frame, and the OS marks it read-only in both. Reads proceed normally. When the child writes, the write faults; the OS copies that one page to a new frame, points the child's PTE at the copy with write permission, and restarts the write. The parent keeps the original. The same mechanism is used for shared libraries and for the shared zero page that backs freshly allocated memory.</p>
+
+    <div class="box lab"><span class="box-title">In the labs</span>
+      <p>In <a href="labs.html#lab5">Lab 5</a>, initializing the model's buffers touched hundreds of megabytes of freshly allocated memory, and every new 4 KB page cost a minor fault: about 150,000 page faults in total. Asking the kernel for huge pages with <code>madvise(..., MADV_HUGEPAGE)</code> cut that to about 1,000 faults, and initialization time dropped from 56 ms to 31.5 ms. Each fault now maps 2 MB instead of 4 KB, so far fewer traps are needed for the same footprint. The huge-page section below explains the TLB side of the same trade-off.</p>
+    </div>
+
+    <h2 id="multilevel">Multilevel page tables</h2>
+
+    <p>Most processes use only a tiny portion of their virtual address space: some code and data at the bottom, a stack at the top, and a large hole in between. A <strong>multilevel page table</strong> exploits this by organizing the table as a tree. The first-level table points to second-level tables, which may point to further levels. Different groups of VPN bits index different levels. Tables for regions that are entirely unused simply do not exist, which saves a great deal of space. The cost is speed: translation becomes a chain of dependent memory reads, one per level. The space savings are worth it, and the TLB (next section) hides most of the cost.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 300" width="720" role="img" aria-label="Two-level page walk with a 10-bit L1 index, 10-bit L2 index and 12-bit offset">
+        <defs>
+          <marker id="c5-arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <text x="190" y="43" text-anchor="end" font-size="13" fill="#333">32-bit VA</text>
+        <rect x="200" y="20" width="130" height="36" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="265" y="43" text-anchor="middle" font-size="13" fill="#333">L1 index (10)</text>
+        <rect x="330" y="20" width="130" height="36" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="395" y="43" text-anchor="middle" font-size="13" fill="#333">L2 index (10)</text>
+        <rect x="460" y="20" width="120" height="36" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="520" y="43" text-anchor="middle" font-size="13" fill="#333">Offset (12)</text>
+
+        <rect x="20" y="120" width="90" height="36" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="65" y="143" text-anchor="middle" font-size="13" fill="#333">PT root</text>
+        <line x1="110" y1="138" x2="148" y2="112" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+
+        <g fill="#fff" stroke="#888" stroke-width="1">
+          <rect x="150" y="110" width="100" height="20"/><rect x="150" y="130" width="100" height="20"/>
+          <rect x="150" y="150" width="100" height="20"/><rect x="150" y="190" width="100" height="20"/>
+          <rect x="150" y="210" width="100" height="20"/><rect x="150" y="230" width="100" height="20"/>
+        </g>
+        <rect x="150" y="170" width="100" height="20" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <line x1="265" y1="56" x2="215" y2="168" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+
+        <g fill="#fff" stroke="#888" stroke-width="1">
+          <rect x="330" y="130" width="100" height="20"/><rect x="330" y="150" width="100" height="20"/>
+          <rect x="330" y="170" width="100" height="20"/><rect x="330" y="210" width="100" height="20"/>
+          <rect x="330" y="230" width="100" height="20"/>
+        </g>
+        <rect x="330" y="190" width="100" height="20" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <line x1="250" y1="180" x2="328" y2="132" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+        <line x1="395" y1="56" x2="395" y2="188" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+
+        <rect x="510" y="150" width="110" height="100" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="565" y="196" text-anchor="middle" font-size="13" fill="#333">4 KB</text>
+        <text x="565" y="213" text-anchor="middle" font-size="13" fill="#333">data page</text>
+        <line x1="430" y1="200" x2="508" y2="200" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+        <line x1="545" y1="56" x2="545" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr3)"/>
+
+        <text x="200" y="272" text-anchor="middle" font-size="12" fill="#333">1st-level table:</text>
+        <text x="200" y="288" text-anchor="middle" font-size="12" fill="#333">1K PTEs = 4 KB</text>
+        <text x="380" y="272" text-anchor="middle" font-size="12" fill="#333">2nd-level table: 1K PTEs,</text>
+        <text x="380" y="288" text-anchor="middle" font-size="12" fill="#333">exists only if region is used</text>
+        <text x="565" y="272" text-anchor="middle" font-size="12" fill="#333">read 3: the data</text>
+      </svg>
+      <figcaption>Figure 3. A two-level page table for a 32-bit address with 4 KB pages and 4-byte PTEs. The upper 10 bits select an entry in the first-level table, which points to a second-level table; the next 10 bits select the PTE, which points to the data page.</figcaption>
+    </figure>
+
+    <div class="box example"><span class="box-title">Worked example: how much memory does a two-level page table take?</span>
+      <p>Setup: 32-bit address space, 4 KB pages, 4-byte PTEs, a two-level page table, and second-level tables that are each exactly one page in size. The program uses only the lowest 1 MB and the highest 1 MB of its address space.</p>
+      <ol>
+        <li><strong>Pages in the 4 GB virtual space:</strong> $2^{32}/2^{12} = 2^{20}$ = 1M pages.</li>
+        <li><strong>PTEs per second-level table:</strong> one page holds $4\text{ KB}/4\text{ B} = 2^{10}$ = 1K PTEs, so each second-level table maps 1K pages, which is $1\text{K}\times 4\text{ KB} = 4$ MB of virtual space.</li>
+        <li><strong>Number of second-level tables needed to cover everything:</strong> $2^{20}/2^{10}$ = 1K.</li>
+        <li><strong>Size of the first-level table:</strong> one entry per possible second-level table, so $1\text{K}\times 4\text{ B} = 4$ KB (also exactly one page).</li>
+        <li><strong>PTEs needed for a 1 MB region:</strong> $1\text{ MB}/4\text{ KB} = 2^{8}$ = 256 PTEs.</li>
+        <li><strong>Total:</strong> the bottom 1 MB fits inside one second-level table (256 of its 1K entries), and the top 1 MB fits inside another. Only 2 of the 1K possible second-level tables exist. The total is $4\text{ KB} + 2\times 4\text{ KB} = 12$ KB, compared with 4 MB for a flat table.</li>
+      </ol>
+      <p>The virtual address splits as 10 bits of first-level index, 10 bits of second-level index and 12 bits of offset, as in Figure 3.</p>
+    </div>
+
+    <h3>A real page table: the x86-64 walk</h3>
+
+    <p>x86-64 uses 48 of its 64 virtual address bits. With 4 KB pages, the offset is 12 bits and the VPN is 36 bits, which the hardware splits into <strong>four 9-bit indices</strong>. The number 9 is not arbitrary. Each node of the page-table tree is exactly one 4 KB page, and each x86-64 PTE is 8 bytes, so a node holds $4096/8 = 512 = 2^9$ entries. Indexing 512 entries takes 9 bits. Four levels of 9 bits plus the 12-bit offset give exactly $4\times 9 + 12 = 48$ bits. In general:</p>
+    $$\text{index bits per level} = \log_2\frac{\text{page size}}{\text{PTE size}}$$
+    $$\text{levels} = \left\lceil \frac{\text{VA bits} - \log_2(\text{page size})}{\text{index bits per level}} \right\rceil$$
+
+    <figure>
+      <svg viewBox="0 0 720 270" width="720" role="img" aria-label="x86-64 four-level page walk from CR3 through PML4, PDPT, PD and PT to a 4 KB page">
+        <defs>
+          <marker id="c5-arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="20" y="20" width="100" height="44" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+          <text x="70" y="38" font-weight="600">unused</text><text x="70" y="55">bits 63&#8211;48</text>
+          <rect x="120" y="20" width="120" height="44" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="180" y="38" font-weight="600">L4 index</text><text x="180" y="55">bits 47&#8211;39</text>
+          <rect x="240" y="20" width="120" height="44" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="300" y="38" font-weight="600">L3 index</text><text x="300" y="55">bits 38&#8211;30</text>
+          <rect x="360" y="20" width="120" height="44" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="420" y="38" font-weight="600">L2 index</text><text x="420" y="55">bits 29&#8211;21</text>
+          <rect x="480" y="20" width="120" height="44" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+          <text x="540" y="38" font-weight="600">L1 index</text><text x="540" y="55">bits 20&#8211;12</text>
+          <rect x="600" y="20" width="100" height="44" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+          <text x="650" y="38" font-weight="600">offset</text><text x="650" y="55">bits 11&#8211;0</text>
+        </g>
+        <g stroke="#555" stroke-width="1.5" stroke-dasharray="4 3">
+          <line x1="180" y1="64" x2="180" y2="128" marker-end="url(#c5-arr4)"/>
+          <line x1="300" y1="64" x2="300" y2="128" marker-end="url(#c5-arr4)"/>
+          <line x1="420" y1="64" x2="420" y2="128" marker-end="url(#c5-arr4)"/>
+          <line x1="540" y1="64" x2="540" y2="128" marker-end="url(#c5-arr4)"/>
+          <line x1="650" y1="64" x2="650" y2="128" marker-end="url(#c5-arr4)"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="20" y="138" width="80" height="44" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+          <text x="60" y="157" font-weight="600">CR3</text><text x="60" y="173">root</text>
+          <rect x="130" y="130" width="100" height="60" fill="#fff" stroke="#555" stroke-width="1.5"/>
+          <text x="180" y="156" font-weight="600">PML4</text><text x="180" y="173">512 entries</text>
+          <rect x="250" y="130" width="100" height="60" fill="#fff" stroke="#555" stroke-width="1.5"/>
+          <text x="300" y="156" font-weight="600">PDPT</text><text x="300" y="173">512 entries</text>
+          <rect x="370" y="130" width="100" height="60" fill="#fff" stroke="#555" stroke-width="1.5"/>
+          <text x="420" y="156" font-weight="600">PD</text><text x="420" y="173">512 entries</text>
+          <rect x="490" y="130" width="100" height="60" fill="#fff" stroke="#555" stroke-width="1.5"/>
+          <text x="540" y="156" font-weight="600">PT</text><text x="540" y="173">512 entries</text>
+          <rect x="610" y="130" width="90" height="60" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+          <text x="655" y="156" font-weight="600">4 KB page</text><text x="655" y="173">the data</text>
+        </g>
+        <g stroke="#b5523b" stroke-width="1.5">
+          <line x1="100" y1="160" x2="128" y2="160" marker-end="url(#c5-arr4)"/>
+          <line x1="230" y1="160" x2="248" y2="160" marker-end="url(#c5-arr4)"/>
+          <line x1="350" y1="160" x2="368" y2="160" marker-end="url(#c5-arr4)"/>
+          <line x1="470" y1="160" x2="488" y2="160" marker-end="url(#c5-arr4)"/>
+          <line x1="590" y1="160" x2="608" y2="160" marker-end="url(#c5-arr4)"/>
+        </g>
+        <g font-size="12" fill="#b5523b" text-anchor="middle">
+          <text x="180" y="208">read 1</text><text x="300" y="208">read 2</text><text x="420" y="208">read 3</text><text x="540" y="208">read 4</text>
+        </g>
+        <text x="20" y="240" font-size="12" fill="#333">Each table is one 4 KB page: 512 entries &#215; 8 B. A 2 MB page ends the walk at the PD (offset = bits 20&#8211;0);</text>
+        <text x="20" y="258" font-size="12" fill="#333">a 1 GB page ends it at the PDPT (offset = bits 29&#8211;0).</text>
+      </svg>
+      <figcaption>Figure 4. The x86-64 four-level walk for a 4 KB page. CR3 holds the physical address of the root table for the running process. Each level is one dependent memory read, so a TLB miss costs up to four reads before the data access itself.</figcaption>
+    </figure>
+
+    <p>The root of the tree is held in the <strong>CR3</strong> register, one root per process; a context switch changes CR3. The four tables are called PML4, PDPT, PD and PT. On a TLB miss, a <strong>hardware page-table walker</strong> performs <strong>four dependent memory reads</strong>: it cannot fetch level 3 until it knows what level 4 said. In practice the walk is cheaper than four DRAM accesses, for two reasons. <strong>Page-walk caches</strong> remember recent upper-level entries so the walker can skip directly to a lower level, and PTEs are ordinary data that sit in the data caches. The tree also supports larger pages naturally: the walk stops one level early for a <strong>2 MB page</strong> (the PD entry points directly to the page, leaving $9 + 12 = 21$ offset bits) and two levels early for a <strong>1 GB page</strong> ($9+9+12 = 30$ offset bits).</p>
+
+    <h2 id="tlb">Making translation fast: the TLB</h2>
+
+    <p>With multilevel page tables, every load or store would first have to read each level of the table: two extra memory accesses with a two-level table (three accesses in total for one virtual memory access), and four extra on x86-64. Processes never do this themselves; the system does, and it does it with dedicated hardware. The <strong>translation lookaside buffer (TLB)</strong> is a small cache whose entries are translations: it maps a VPN to the corresponding PTE contents.</p>
+
+    <h3>TLB organization</h3>
+
+    <p>Each TLB entry holds a <strong>tag</strong> (the VPN, or part of it in a set-associative TLB), the useful <strong>PTE contents</strong> (the PPN, permissions, dirty bit) and some <strong>state</strong> bits (valid, and an address-space ID discussed below). On an access, the VPN of the virtual address is compared against the tags; on a hit, the selected entry supplies the PPN, which is concatenated with the unchanged page offset to form the physical address. First-level TLBs are typically <strong>fully associative</strong> (every entry is compared in parallel), while larger second-level TLBs are <strong>set-associative</strong>.</p>
+
+    <div class="box example"><span class="box-title">Worked example: TLB field widths (two versions from lecture)</span>
+      <p><strong>Version 1:</strong> VA = 44 bits, page size = 4 MB, physical address space = 1 GB.</p>
+      <ul>
+        <li>Page offset = $\log_2(4\text{ MB}) = 22$ bits.</li>
+        <li>VPN bits = bits(VA) $-\ \log_2$(page size) $= 44 - 22 = 22$ bits.</li>
+        <li>Physical address = $\log_2(1\text{ GB}) = 30$ bits = 8-bit PPN + 22-bit page offset.</li>
+      </ul>
+      <p><strong>Version 2:</strong> VA = 48 bits, page size = 4 KB, physical memory = 16 GB.</p>
+      <ul>
+        <li>VPN bits $= 48 - 12 = 36$ bits.</li>
+        <li>Physical address = $\log_2(16\text{ GB}) = \log_2 2^{34} = 34$ bits = 22-bit PPN + 12-bit page offset.</li>
+        <li>So a fully associative TLB entry stores a 36-bit tag, a 22-bit PPN, and permission, dirty, valid and ASID bits.</li>
+      </ul>
+    </div>
+
+    <h3>The life of a memory access</h3>
+
+    <p>Putting the pieces together, every access takes one of three paths, which differ in cost by orders of magnitude.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>Path</th><th>Handled by, cost</th><th>What happens</th></tr>
+      <tr><td><strong>Common case: TLB hit</strong></td><td>Hardware, about 1 cycle</td><td>The load or store issues a virtual address. The TLB lookup runs in parallel with L1 indexing, hits, and the physical address goes to the cache (and on a miss, to DRAM).</td></tr>
+      <tr><td><strong>TLB miss</strong></td><td>Hardware, tens to hundreds of cycles</td><td>The page-table walker performs up to 4 memory reads. If it finds a valid PTE, it fills the TLB and the access is retried, now hitting.</td></tr>
+      <tr><td><strong>Page fault</strong></td><td>OS, microseconds to milliseconds</td><td>The walk finds an invalid PTE and the hardware traps to the OS. The OS maps the page (allocating a frame or reading it from disk), updates the PTE and restarts the instruction, which then misses in the TLB, walks and fills.</td></tr>
+    </table></div>
+
+    <p>Everything in the virtual-memory half of this chapter is about keeping accesses on the first row. A rough model of the average translation overhead, assuming a TLB hit rate $h$ and an average walk cost $t_\text{walk}$ (up to $L$ memory reads for an $L$-level table, fewer when page-walk caches and data caches hit), is:</p>
+    $$\text{effective access time} \approx t_\text{TLB} + (1-h)\,t_\text{walk} + t_\text{data access}$$
+    <p>where $t_\text{TLB}$ is often effectively zero because the lookup is overlapped with the L1 access, as the next section explains.</p>
+
+    <h2 id="tlb-and-cache">Where the TLB meets the L1 cache</h2>
+
+    <p>The L1 cache has a hit time of a few cycles, and putting a full TLB lookup in front of it would lengthen every access. There are three ways to arrange the two, and the lecture builds up to the one modern processors use.</p>
+
+    <h3>Option 1: virtually addressed caches</h3>
+
+    <p>Suppose the L1 cache is indexed and tagged with virtual addresses, while L2 and main memory use physical addresses. Translation is then needed only on an L1 miss, so it is off the critical path. This sounds attractive, but it causes four problems:</p>
+    <ul>
+      <li><strong>Protection.</strong> Page-level permissions are checked during translation; a virtual cache hit skips that check, so permission information must be duplicated in the cache.</li>
+      <li><strong>Homonyms.</strong> The same virtual address maps to different physical addresses in different processes. After a context switch, a cached line for VA 0x1000 belongs to the previous process. The cache must either be flushed on every context switch or have each line tagged with a process ID.</li>
+      <li><strong>Synonyms</strong> (aliases). Different virtual addresses map to the same physical address, for example a shared library mapped at different addresses or a copy-on-write page. The cache may then hold two copies of the same physical data under different tags, and a write to one leaves the other stale.</li>
+      <li><strong>I/O</strong> devices use physical addresses, so they cannot look up or invalidate lines in a virtual cache without a reverse translation.</li>
+    </ul>
+
+    <h3>Option 2: physically addressed caches with a TLB</h3>
+
+    <p>If the L1 is <strong>physically tagged</strong>, homonyms and synonyms disappear, because each physical location has exactly one possible tag. The TLB supplies the physical tag, and I/O stays coherent because devices and caches speak the same addresses. Two further techniques keep this arrangement efficient:</p>
+    <ul>
+      <li>TLB entries are tagged with an <strong>address-space ID (ASID)</strong>, so entries from different processes can coexist and the TLB does not need to be flushed on a context switch.</li>
+      <li>On a multicore, when the OS changes a mapping it must invalidate the stale entry in every other core's TLB. This is called a <strong>TLB shootdown</strong> and typically requires interrupting the other cores.</li>
+    </ul>
+    <p>The remaining question is speed: how can the translation run in parallel with the L1 access rather than before it?</p>
+
+    <h3>Option 3: virtually indexed, physically tagged (VIPT)</h3>
+
+    <p>Starting a cache access only needs the <strong>index</strong>, the bits that select the set. The tag is needed only at the end, to compare. Translation changes only the VPN; the page-offset bits are identical in the virtual and physical address. So if every index bit lies inside the page offset, the cache can be indexed with the virtual address (which is the same as the physical index) while the TLB translates the VPN in parallel. By the time the set's tags have been read out, the TLB has produced the PPN, and the tag comparison uses the physical tag. This is a <strong>virtually indexed, physically tagged</strong> cache: as fast as a virtual cache, with none of its problems.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 340" width="740" role="img" aria-label="VIPT lookup: the index and block offset fit inside the page offset, so L1 indexing overlaps the TLB lookup of the VPN">
+        <defs>
+          <marker id="c5-arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <text x="110" y="43" text-anchor="end" font-size="13" fill="#333">Virtual address</text>
+        <rect x="120" y="20" width="300" height="36" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <text x="270" y="43" text-anchor="middle" font-size="13" fill="#333">VPN (36 bits)</text>
+        <rect x="420" y="20" width="200" height="36" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="520" y="43" text-anchor="middle" font-size="13" fill="#333">Page offset (12 bits)</text>
+        <text x="410" y="89" text-anchor="end" font-size="12" fill="#333">same 12 bits, as the L1 sees them:</text>
+        <rect x="420" y="66" width="110" height="36" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="475" y="89" text-anchor="middle" font-size="13" fill="#333">Index (6)</text>
+        <rect x="530" y="66" width="90" height="36" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="575" y="89" text-anchor="middle" font-size="12" fill="#333">Block off. (6)</text>
+
+        <line x1="200" y1="56" x2="200" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr5)"/>
+        <rect x="80" y="150" width="260" height="70" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="210" y="178" text-anchor="middle" font-size="13" fill="#333">TLB: compare VPN with tags</text>
+        <text x="210" y="198" text-anchor="middle" font-size="13" fill="#333">hit supplies PPN (22 bits)</text>
+
+        <line x1="475" y1="102" x2="475" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr5)"/>
+        <rect x="400" y="150" width="300" height="100" fill="#fff" stroke="#555" stroke-width="1.5"/>
+        <text x="550" y="168" text-anchor="middle" font-size="12" fill="#333">L1: 64 sets &#215; 8 ways &#215; 64 B = 32 KB</text>
+        <g fill="#fff" stroke="#888" stroke-width="1">
+          <rect x="415" y="178" width="270" height="18"/>
+          <rect x="415" y="214" width="270" height="18"/>
+        </g>
+        <rect x="415" y="196" width="270" height="18" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="550" y="209" text-anchor="middle" font-size="12" fill="#333">selected set: 8 physical tags read out</text>
+
+        <polyline points="210,220 210,290 338,290" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr5)"/>
+        <line x1="440" y1="250" x2="366" y2="283" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr5)"/>
+        <circle cx="352" cy="290" r="14" fill="#fff" stroke="#555" stroke-width="1.5"/>
+        <text x="352" y="295" text-anchor="middle" font-size="14" fill="#333">=</text>
+        <text x="220" y="282" font-size="12" fill="#333">PPN</text>
+        <text x="380" y="300" font-size="12" fill="#333">8 tag compares: hit and way select</text>
+        <text x="380" y="318" font-size="12" fill="#333">TLB lookup and set read happen in parallel</text>
+      </svg>
+      <figcaption>Figure 5. A VIPT lookup with 4 KB pages and a 48-bit VA. The 6 index bits and 6 block-offset bits of a 32 KB, 8-way, 64 B-line cache all fall inside the 12-bit page offset, so the set can be read while the TLB translates the VPN. The PPN from the TLB is then compared with the set's physical tags.</figcaption>
+    </figure>
+
+    <p>The catch is that the index and block-offset bits together must fit in the page offset, which limits the cache size:</p>
+    $$\text{block size}\times\#\text{sets} \le \text{page size}$$
+    <p>or, equivalently, since cache size = block size &times; sets &times; associativity,</p>
+    $$\frac{\text{cache size}}{\text{associativity}} \le \text{page size}$$
+    <p>The only way to grow a VIPT cache without growing the page is to <strong>add ways</strong>: each way can be at most one page in size, so capacity scales with associativity.</p>
+
+    <div class="box example"><span class="box-title">Worked example: why Apple's L1 can be 128 KB</span>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>AMD Zen 5 / Intel Lion Cove</th><th>Apple M4 (P-core)</th></tr>
+        <tr><td>Page size</td><td>4 KB</td><td><strong>16 KB</strong></td></tr>
+        <tr><td>L1 D-cache</td><td>48 KB, 12-way</td><td><strong>128 KB</strong>, 8-way</td></tr>
+        <tr><td>Bytes per way (= sets &times; block)</td><td>48 KB / 12 = 4 KB</td><td>128 KB / 8 = 16 KB</td></tr>
+        <tr><td>Fits the VIPT rule (&le; page size)?</td><td>Yes, exactly</td><td>Yes, exactly</td></tr>
+      </table></div>
+      <p>x86 has used 4 KB base pages since the 386 (1985), so to reach 48 KB Zen 5 needed 12 ways: 12 tag comparators and more energy per access. Apple controls both the silicon and the operating system and chose 16 KB pages. That allows 4 times the L1 capacity at the same associativity, with a 3 to 4 cycle hit. The same idea gives M-series P-cores a 192 KB L1 instruction cache. As a bonus, 16 KB pages mean 4 times fewer TLB misses and page-table entries for the same working set.</p>
+    </div>
+
+    <div class="box tip"><span class="box-title">Exam tip</span>
+      <p>For VIPT questions, compute bytes per way (cache size divided by associativity) and compare it with the page size. If it is larger, some index bits come from the VPN and the cache can suffer synonyms unless extra hardware handles them. Example: a 4 KB-page VIPT cache that is 8-way can be at most $8\times 4\text{ KB} = 32$ KB.</p>
+    </div>
+
+    <h2 id="page-size">Page size, TLB reach and huge pages</h2>
+
+    <h3>Choosing a page size</h3>
+
+    <p>Larger pages have four advantages. The page table is smaller, since its size is inversely proportional to the page size. A larger page offset allows larger VIPT caches. Each disk transfer moves more data for its fixed cost. And the TLB covers more memory, so there are fewer TLB misses. Smaller pages have two advantages. They reduce <strong>internal fragmentation</strong>, the wasted tail of the last page when a contiguous region of virtual memory is not a multiple of the page size. They also shorten process startup, since a small process does not have to load large pages it barely uses. Many processors therefore support <strong>multiple page sizes</strong>, with the larger sizes being power-of-2 multiples of the base size (4 KB, 2 MB and 1 GB on x86-64).</p>
+
+    <h3>TLB reach</h3>
+
+    <p>The amount of memory a TLB can map without missing is its <strong>TLB reach</strong>:</p>
+    $$\text{TLB reach} = \#\text{entries}\times\text{page size}$$
+
+    <div class="table-wrap"><table>
+      <caption>TLB reach for Intel Skylake TLB sizes.</caption>
+      <tr><th>TLB configuration</th><th class="num">Reach</th></tr>
+      <tr><td>L1 data TLB: 64 entries &times; 4 KB</td><td class="num">256 KB</td></tr>
+      <tr><td>L2 TLB: 1,536 entries &times; 4 KB</td><td class="num">6 MB</td></tr>
+      <tr><td>L2 TLB: 1,536 entries &times; 2 MB</td><td class="num">3 GB</td></tr>
+      <tr><td>L2 TLB: 16 entries &times; 1 GB</td><td class="num">16 GB</td></tr>
+    </table></div>
+
+    <p>With 4 KB pages, even the second-level TLB covers only 6 MB, smaller than many last-level caches. Data-intensive programs routinely exceed this. On such workloads, about 26% of execution time has been measured going to address translation on a real system. A research paper quoted in lecture (<em>Mosaic Pages: Big TLB Reach with Small Pages</em>) gives a concrete case: the Graph500 benchmark has a working set of about 215 MiB, while a typical TLB with 4 KiB pages can only map about 8.6 MiB at once (roughly 2,200 entries). Graph analytics also makes irregular, pointer-based traversals with poor locality that defeat prefetching. As a result, many modern applications report 20 to 30% overhead from TLB misses, and some as high as 83%. TLBs are also power-hungry, consuming 3 to 13% of a processor's power, and higher associativity and deeper TLB hierarchies increase their dynamic energy further. This is why TLBs do not simply get bigger: a larger TLB on the critical path of every access would be slower and burn more energy, so reach is grown with larger pages instead.</p>
+
+    <h3>Huge pages</h3>
+
+    <p><strong>Huge pages</strong> (2 MB and 1 GB on x86-64) increase reach without changing the TLB. The same TLB entry covers $2\text{ MB}/4\text{ KB} = 512$ times as much memory, and the page walk ends one level early. Linux's <strong>Transparent Huge Pages (THP)</strong> promotes 4 KB pages to 2 MB pages automatically. Huge pages have two costs. They need 2 MB of contiguous, aligned free physical memory, so fragmentation forces the kernel to compact memory, which causes stalls. And they bloat memory use, since touching a single byte commits a whole 2 MB page.</p>
+
+    <div class="box example"><span class="box-title">Worked example: TLB reach for an AI model</span>
+      <p>A model has 40 GB of weights, and generating each token streams through all of them. How many TLB entries are needed to map the weights, compared with a 1,536-entry L2 TLB?</p>
+      <div class="table-wrap"><table>
+        <tr><th>Page size</th><th>Entries needed</th><th>Compared with 1,536 entries</th></tr>
+        <tr><td>4 KB</td><td>$40\text{ GB}/4\text{ KB} = 40\times 2^{30}/2^{12} = 40\times 2^{18}$ = <strong>10,485,760</strong></td><td>about 6,800 times too many</td></tr>
+        <tr><td>2 MB</td><td>$40\text{ GB}/2\text{ MB} = 40\times 2^{9}$ = <strong>20,480</strong></td><td>about 13 times too many</td></tr>
+        <tr><td>1 GB</td><td>$40\text{ GB}/1\text{ GB}$ = <strong>40</strong></td><td>fits</td></tr>
+      </table></div>
+      <p>Huge pages are necessary but not sufficient. GPUs use 2 MB or larger pages by default for exactly this reason.</p>
+    </div>
+
+    <h3>Measuring the effect</h3>
+
+    <p>The lecture demonstrated huge pages with a random pointer chase over 1 GB: every load depends on the previous one and lands on a random page, so there is no prefetching and no overlap between misses. The data and the access sequence are identical in both runs; only the page size changes. (The status of THP can be checked with <code>cat /sys/kernel/mm/transparent_hugepage/enabled</code>, and huge-page counts with <code>grep -i huge /proc/meminfo</code>.)</p>
+
+    <div class="table-wrap"><table>
+      <caption>Random pointer chase over 1 GB, measured on a cloud VM (bare metal shows a similar gap).</caption>
+      <tr><th></th><th class="num">4 KB pages</th><th class="num">2 MB pages</th></tr>
+      <tr><td>Pages spanned</td><td class="num">262,144</td><td class="num">512</td></tr>
+      <tr><td>Time per load</td><td class="num">~230 ns</td><td class="num">~160 ns</td></tr>
+      <tr><td>Reach of a 1,536-entry TLB</td><td class="num">6 MB</td><td class="num">3 GB</td></tr>
+    </table></div>
+
+    <p>With 4 KB pages, the 1 GB array spans $2^{30}/2^{12}$ = 262,144 pages, far beyond the 6 MB reach, so nearly every load takes a TLB miss and a page walk. With 2 MB pages it spans 512 pages, which fit in the TLB. The remaining ~160 ns is the DRAM access itself, so roughly 70 ns per load was translation overhead.</p>
+
+    <p>A second experiment shows that the benefit depends on the access pattern:</p>
+
+    <div class="table-wrap"><table>
+      <caption>Dependent loads over 1 GB, nanoseconds per load.</caption>
+      <tr><th>Pattern</th><th>Each load goes to</th><th class="num">4 KB</th><th class="num">2 MB</th><th class="num">Gain</th></tr>
+      <tr><td>seq</td><td>next 64 B line</td><td class="num">5.6</td><td class="num">4.9</td><td class="num">1.15&times;</td></tr>
+      <tr><td>stride</td><td>next 4 KB page</td><td class="num">153</td><td class="num">147</td><td class="num">1.05&times;</td></tr>
+      <tr><td>random</td><td>random page</td><td class="num">222</td><td class="num">162</td><td class="num">1.37&times;</td></tr>
+    </table></div>
+
+    <p>The sequential pattern takes one TLB miss per 64 loads ($4\text{ KB}/64\text{ B} = 64$ lines per page), which is already cheap. The stride pattern takes a TLB miss on every load, yet gains only 5%: consecutive pages have consecutive PTEs, and eight 8-byte PTEs share one 64-byte cache line, so each page walk hits in the data cache. Only the random pattern makes the walks themselves miss in the cache, and that is where huge pages pay off.</p>
+
+    <p>Huge pages can also lose. If a program reserves 2 GB and touches one byte every 2 MB (a sparse table, or a large allocation used lightly), it makes $2\text{ GB}/2\text{ MB} = 1{,}024$ touches. With 4 KB pages that commits $1{,}024\times 4\text{ KB} = 4$ MB and takes about 2 ms. With 2 MB pages each touch commits and zeroes a whole 2 MB page: 2,048 MB of memory, 512 times as much, and about 416 ms. For this reason many Linux distributions set THP to <code>madvise</code>, so that only programs that ask for huge pages get them.</p>
+
+    <div class="box key"><span class="box-title">Key idea</span>
+      <p>Translation cost depends on whether the working set fits in the TLB's reach and, when it does not, whether the page-walk reads hit in the data caches. Huge pages raise reach by 512 times, which matters most for large, randomly accessed data, but they cost contiguous memory and can multiply the footprint of sparse access patterns.</p>
+    </div>
+
+    <h2 id="virtualization">Virtual machines and paging for LLM serving</h2>
+
+    <h3>The two-dimensional page walk</h3>
+
+    <p>Under virtualization there are two translations. The guest OS maps <strong>guest virtual</strong> addresses to <strong>guest physical</strong> addresses with its own page tables, and the hypervisor maps guest physical to <strong>host physical</strong> addresses. Hardware support for this (Intel EPT, AMD NPT) lets the page walker do both, but the cost multiplies. Every pointer stored in the guest's page tables is a guest-physical address, so before the walker can read each guest page-table level it must perform a full host walk to find where that table really lives. The final guest-physical data address needs one more host walk.</p>
+
+    <p>With four guest levels and four host levels, the worst case is</p>
+    $$(4+1)\times(4+1) - 1 = 24\ \text{memory reads per TLB miss}$$
+    <p>against 4 natively. Picture a 5 &times; 5 grid whose rows are guest L4, L3, L2, L1 and the data, and whose columns are host L4, L3, L2, L1 and the actual read. Each row costs four host reads followed by one read of the guest entry, except the last row, where the final read is the data access itself rather than part of the walk: $25 - 1 = 24$. In general, with $g$ guest levels and $h$ host levels, the walk takes $gh + g + h = (g+1)(h+1) - 1$ reads. The TLB caches the complete guest-virtual to host-physical mapping, so TLB hits cost the same as natively. Misses are what hurt, which is why huge pages and page-walk caches matter even more in the cloud.</p>
+
+    <h3>PagedAttention: virtual memory for the KV cache</h3>
+
+    <p>When an LLM serves a request, it stores the keys and values of every previous token in a <strong>KV cache</strong> in GPU memory (Chapter 4 discussed it as a cache; here the issue is allocation). The KV cache of each request grows by one entry per generated token, and its final length is unknown in advance. Allocating each request a contiguous region large enough for the maximum length wastes scarce GPU memory. <strong>PagedAttention</strong>, the technique behind the vLLM serving system (Kwon et al., SOSP 2023), applies the OS's solution directly.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>OS virtual memory</th><th>LLM serving (PagedAttention)</th></tr>
+      <tr><td>Page</td><td>KV-cache block (a fixed number of tokens)</td></tr>
+      <tr><td>Process</td><td>Request</td></tr>
+      <tr><td>Page table</td><td>Block table: logical blocks to physical blocks</td></tr>
+      <tr><td>Copy-on-write</td><td>Requests share the blocks of a common prompt prefix</td></tr>
+    </table></div>
+
+    <p>Fixed-size blocks are allocated on demand as the sequence grows, so there is no external fragmentation and very little internal fragmentation (only the last, partially filled block of each request). In the paper's words, "one can think of blocks as pages, tokens as bytes, and requests as processes."</p>
+
+    <h2 id="dram-cell">DRAM: the cell, the array and refresh</h2>
+
+    <p>Once an access has a physical address and misses in every cache, the last-level cache sends a request to the <strong>memory controller</strong> on the CPU die. The controller turns it into commands for the DRAM chips, sent over a 64-bit memory bus. The core issues loads and stores, the TLB translates, the LLC issues memory requests, and the controller sends DRAM commands. To understand what the controller is doing, start with the memory cell.</p>
+
+    <h3>Why DRAM?</h3>
+
+    <div class="table-wrap"><table>
+      <caption>Sample values circa 2023, from O. Mutlu's Digital Design and Computer Architecture course (Spring 2026, Lecture 22).</caption>
+      <tr><th></th><th>SRAM</th><th>DRAM</th><th>NAND flash</th></tr>
+      <tr><td>Cell</td><td>6 transistors</td><td><strong>1 transistor + 1 capacitor</strong></td><td>1 transistor (trapped charge)</td></tr>
+      <tr><td>Access latency</td><td>~1 ns</td><td><strong>~50 ns</strong></td><td>~50 to 100 &micro;s</td></tr>
+      <tr><td>Cost per GB</td><td>&lt; \$300</td><td><strong>&lt; \$6</strong></td><td>&lt; \$0.08</td></tr>
+      <tr><td>Keeps data without power</td><td>No</td><td><strong>No, and it leaks</strong></td><td>Yes</td></tr>
+      <tr><td>Used for</td><td>Caches, registers</td><td><strong>Main memory</strong></td><td>Storage (SSD)</td></tr>
+    </table></div>
+
+    <p>DRAM sits in the middle: about 50 times cheaper per bit than SRAM (\$300/\$6) and about 1,000 times faster than flash (50 &micro;s / 50 ns). The price of building a bit from one transistor and one capacitor is that DRAM is slow, leaky and has destructive reads. Each of those three properties shapes the access protocol.</p>
+
+    <h3>The array and the row buffer</h3>
+
+    <p>A DRAM array is a large two-dimensional grid of cells. In the simplified array used in lecture, each row holds 2 Kbits, and below the array sits a <strong>row buffer</strong> of the same width (2 Kbits). The chip's external interface, however, is only 8 data pins wide. That mismatch between a very wide internal row and a narrow external interface drives everything that follows. Reading one byte takes these steps:</p>
+    <ol>
+      <li><strong>Precharge</strong> (about 10 ns in the simplified model): set all the bitlines to a reference voltage so a row can be sensed.</li>
+      <li><strong>Row activation</strong> (about 10 ns): open the selected row and copy all 2 Kbits of it into the row buffer.</li>
+      <li><strong>Column selection</strong> and</li>
+      <li><strong>transfer onto the bus</strong> (together about 10 ns): the column address selects 8 bits from the row buffer and drives them onto the data pins.</li>
+    </ol>
+    <p>If the next request is for another byte of the row that is already in the row buffer, the chip can skip precharge and activation and do only the column step. That <strong>row-buffer hit</strong> costs about 10 ns instead of 30 ns in this model.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 330" width="720" role="img" aria-label="DRAM array with row decoder, a highlighted open row, row buffer, column select and 8 data pins">
+        <defs>
+          <marker id="c5-arr6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+          <pattern id="c5-grid" width="17.5" height="15" patternUnits="userSpaceOnUse" x="220" y="30">
+            <path d="M17.5,0 L0,0 L0,15" fill="none" stroke="#bbb" stroke-width="1"/>
+          </pattern>
+        </defs>
+        <text x="360" y="22" text-anchor="middle" font-size="12" fill="#333">2 Kbits per row</text>
+        <rect x="220" y="30" width="280" height="180" fill="url(#c5-grid)" stroke="#555" stroke-width="1.5"/>
+        <rect x="220" y="75" width="280" height="15" fill="#d8d8d8" stroke="#555" stroke-width="1"/>
+        <rect x="272.5" y="75" width="70" height="15" fill="#b5523b" stroke="#555" stroke-width="1"/>
+        <rect x="138" y="30" width="66" height="180" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="171" y="115" text-anchor="middle" font-size="12" fill="#333">Row</text>
+        <text x="171" y="131" text-anchor="middle" font-size="12" fill="#333">decoder</text>
+        <line x1="90" y1="120" x2="136" y2="120" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr6)"/>
+        <text x="20" y="116" font-size="12" fill="#333">row</text>
+        <text x="20" y="132" font-size="12" fill="#333">address</text>
+        <line x1="210" y1="90" x2="210" y2="228" stroke="#b5523b" stroke-width="1.5" marker-end="url(#c5-arr6)"/>
+        <rect x="220" y="230" width="280" height="18" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <rect x="272.5" y="230" width="70" height="18" fill="#b5523b" stroke="#555" stroke-width="1"/>
+        <rect x="300" y="262" width="120" height="20" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/>
+        <line x1="360" y1="248" x2="360" y2="260" stroke="#555" stroke-width="1.5"/>
+        <line x1="360" y1="282" x2="360" y2="318" stroke="#555" stroke-width="1.5" marker-end="url(#c5-arr6)"/>
+        <g font-size="12" fill="#333">
+          <text x="515" y="87">&#9313; Activate row (~10 ns)</text>
+          <text x="515" y="105" fill="#b5523b">red cells: the byte we want</text>
+          <text x="515" y="222">&#9312; Precharge bitlines (~10 ns)</text>
+          <text x="515" y="244">Row buffer (2 Kbits)</text>
+          <text x="430" y="277">Column select</text>
+          <text x="370" y="310">&#9314; select column, &#9315; drive 8 data pins (~10 ns)</text>
+        </g>
+      </svg>
+      <figcaption>Figure 6. A simplified DRAM array. Activation copies an entire 2 Kbit row (gray) into the row buffer; the column select then picks the requested byte (red) and drives it onto the 8 data pins. A later access to the same row needs only step 3.</figcaption>
+    </figure>
+
+    <h3>Inside the cell: destructive reads</h3>
+
+    <p>Each cell is an <strong>access transistor</strong> whose gate is connected to a horizontal <strong>wordline</strong> (row select) and which connects a tiny <strong>storage capacitor</strong> to a vertical <strong>bitline</strong>. A charged capacitor represents a 1. At the bottom of each bitline is a <strong>sense amplifier</strong>. Reading a 1 proceeds in five phases:</p>
+    <ol>
+      <li><strong>Precharged.</strong> The bitline sits at $V_{dd}/2$.</li>
+      <li><strong>Share charge</strong> (after the ACT command). The wordline turns on the access transistor, and the cell's charge flows onto the bitline. The cell's capacitance is far smaller than the long bitline's, so the cell is drained and the bitline rises only slightly above $V_{dd}/2$.</li>
+      <li><strong>Sense and amplify.</strong> The sense amplifier detects that small swing and drives the bitline all the way to $V_{dd}$ (or to 0 for a stored 0).</li>
+      <li><strong>Restore.</strong> With the bitline held at full voltage and the wordline still on, the cell is recharged. The column READ is issued during this phase.</li>
+      <li><strong>Precharge</strong> (after the PRE command). The wordline closes and the bitline returns to $V_{dd}/2$, ready for the next activation.</li>
+    </ol>
+    <p>The read is <strong>destructive</strong>: sensing drains the cell, and only the sense amplifier's restore puts the value back. This is also why precharge writes the row buffer's contents back into the array. The phases give DRAM its main timing parameters:</p>
+    <ul>
+      <li><strong>tRCD</strong> (RAS-to-CAS delay): the time from ACT until sensing is complete and a column READ may be issued. You must sense before reading.</li>
+      <li><strong>CL</strong> or <strong>tCAS</strong> (CAS latency): the time from the READ command until the first data appears on the pins.</li>
+      <li><strong>tRAS</strong> (row active time): the minimum time from ACT to PRE, long enough for the cells to be fully restored. You must restore before closing.</li>
+      <li><strong>tRP</strong> (row precharge time): the time from PRE until the next ACT, while the bitlines re-center at $V_{dd}/2$.</li>
+    </ul>
+    <p>The older names for the commands are <strong>RAS</strong> (row address strobe, the activation) and <strong>CAS</strong> (column address strobe, the column read). The minimum time between activations of two different rows in the same bank is $t_{RC} = t_{RAS} + t_{RP}$.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 260" width="740" role="img" aria-label="DRAM timing diagram with ACT, RD and PRE commands and the tRCD, CL, tRAS, tRP and tRC intervals">
+        <defs>
+          <marker id="c5-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <text x="10" y="64" font-size="12" fill="#333">Command bus</text>
+        <text x="10" y="134" font-size="12" fill="#333">Data pins</text>
+        <line x1="120" y1="60" x2="720" y2="60" stroke="#ccc" stroke-width="1"/>
+        <line x1="120" y1="130" x2="720" y2="130" stroke="#ccc" stroke-width="1"/>
+        <g font-size="13" fill="#333" text-anchor="middle">
+          <rect x="108" y="47" width="44" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="130" y="65">ACT</text>
+          <rect x="278" y="47" width="44" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="300" y="65">RD</text>
+          <rect x="478" y="47" width="44" height="26" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="500" y="65">PRE</text>
+          <rect x="618" y="47" width="44" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="640" y="65">ACT</text>
+          <rect x="400" y="117" width="80" height="26" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="440" y="135">burst</text>
+        </g>
+        <text x="640" y="88" text-anchor="middle" font-size="12" fill="#333">next row</text>
+        <g stroke="#999" stroke-width="1" stroke-dasharray="3 3">
+          <line x1="130" y1="30" x2="130" y2="185"/>
+          <line x1="300" y1="73" x2="300" y2="105"/>
+          <line x1="400" y1="105" x2="400" y2="117"/>
+          <line x1="500" y1="30" x2="500" y2="47"/>
+          <line x1="640" y1="30" x2="640" y2="47"/>
+          <line x1="640" y1="73" x2="640" y2="185"/>
+        </g>
+        <g stroke="#555" stroke-width="1.5">
+          <line x1="132" y1="30" x2="498" y2="30" marker-start="url(#c5-dim)" marker-end="url(#c5-dim)"/>
+          <line x1="502" y1="30" x2="638" y2="30" marker-start="url(#c5-dim)" marker-end="url(#c5-dim)"/>
+          <line x1="132" y1="100" x2="298" y2="100" marker-start="url(#c5-dim)" marker-end="url(#c5-dim)"/>
+          <line x1="302" y1="100" x2="398" y2="100" marker-start="url(#c5-dim)" marker-end="url(#c5-dim)"/>
+          <line x1="132" y1="180" x2="638" y2="180" marker-start="url(#c5-dim)" marker-end="url(#c5-dim)"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="315" y="22">tRAS (restore before closing)</text>
+          <text x="570" y="22">tRP (re-center)</text>
+          <text x="215" y="93">tRCD (sense)</text>
+          <text x="350" y="93">CL</text>
+          <text x="385" y="173">tRC = tRAS + tRP: minimum time between ACTs to one bank</text>
+        </g>
+        <text x="20" y="218" font-size="12" fill="#333">Row hit (row already open): RD to data = CL.</text>
+        <text x="20" y="238" font-size="12" fill="#333">Row conflict (another row open): PRE, then ACT, then RD; latency = tRP + tRCD + CL.</text>
+      </svg>
+      <figcaption>Figure 7. Command and data timing for one access to a closed bank, followed by a precharge and the activation of a different row. Not to scale.</figcaption>
+    </figure>
+
+    <h3>Refresh</h3>
+
+    <p>The capacitors leak, and their charge drains away within milliseconds. Every row must therefore be read and restored periodically: <strong>every 64 ms</strong>, or every 32 ms when the chip is hot. The controller spreads this out by issuing one refresh command every 7.8 &micro;s, and the chip is busy during each one. For a DDR4 8 Gb chip, each refresh takes about 350 ns:</p>
+    $$\text{refresh overhead} = \frac{t_{RFC}}{t_{REFI}} = \frac{350\text{ ns}}{7.8\ \mu\text{s}} \approx 4.5\%$$
+    <p>where $t_{REFI}$ is the refresh interval and $t_{RFC}$ the time one refresh command keeps the chip busy. There are $64\text{ ms}/7.8\ \mu\text{s} \approx 8{,}192$ refresh commands per retention window, so each command refreshes about 1/8,192 of the rows. Refresh cost grows with capacity (more rows to refresh), and refresh dominates DRAM power when the memory is idle. It is one reason a sleeping laptop still drains its battery: DRAM must keep refreshing itself.</p>
+
+    <h3>Errors, ECC and RowHammer</h3>
+
+    <p>As cells shrink they hold fewer electrons, so more cells are weak and more bits flip. Servers use <strong>ECC DIMMs</strong>, which store 8 check bits for every 64-bit data word in a ninth chip, making the bus 72 bits wide (a 12.5% storage overhead). The code <strong>corrects any 1-bit error and detects any 2-bit error</strong> (single-error-correct, double-error-detect, or SECDED). ECC is standard in servers, and DDR5 additionally adds ECC inside each chip. A different reliability problem is <strong>RowHammer</strong>: repeatedly activating one row can disturb and flip bits in the physically neighboring rows, which is both a reliability and a security concern.</p>
+
+    <h2 id="dram-latency">DRAM latency and the page policy</h2>
+
+    <p>Because of the row buffer, DRAM access latency is not fixed. It depends on the state of the bank when the request arrives. Realistic values for modern DDR parts are about 15 ns for each of CL, tRCD and tRP (the simplified array above used about 10 ns per step):</p>
+    $$t_\text{row hit} = CL \approx 15\text{ ns}$$
+    $$t_\text{row closed} = t_{RCD} + CL \approx 30\text{ ns}$$
+    $$t_\text{row conflict} = t_{RP} + t_{RCD} + CL \approx 45\text{ ns}$$
+    <p>A <strong>row hit</strong> finds the requested row already open in the row buffer. A <strong>closed</strong> bank was precharged earlier and needs only an activation. A <strong>row conflict</strong> (also called a row miss) finds a different row open, which must first be precharged; that precharge also writes the old row back into the array. Two questions follow for the memory controller. When should it precharge, that is, close the row? And how can it hide 50 ns or more per access? The rest of this section answers the first question; the next section answers the second.</p>
+
+    <h3>Open-page versus close-page</h3>
+
+    <p>After a column access, the controller can leave the row open (an <strong>open-page</strong> policy) or precharge immediately (a <strong>close-page</strong> policy). The trade-off is about who pays for tRP and when it lands on the critical path.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>Open-page: leave the row open</th><th>Close-page: precharge right away</th></tr>
+      <tr><td>The next access to the same row costs CL only (~15 ns).</td><td>Every access costs tRCD + CL; the precharge already happened, off the critical path.</td></tr>
+      <tr><td>An access to a different row costs tRP + tRCD + CL, and the precharge sits on the critical path.</td><td>Row hits give up their savings.</td></tr>
+      <tr><td>Wins with locality: streaming loops, sequential scans, one thread per channel.</td><td>Wins for random access: pointer chases, and many cores interleaving requests on one channel.</td></tr>
+    </table></div>
+
+    <div class="box example"><span class="box-title">Worked example: when does open-page win?</span>
+      <p>Let CL = tRCD = tRP = 15 ns and let $h$ be the fraction of accesses that hit the open row.</p>
+      <ul>
+        <li>Open-page average latency: $15h + 45(1-h) = 45 - 30h$ ns.</li>
+        <li>Close-page latency: always $15 + 15 = 30$ ns.</li>
+        <li>Break-even: $45 - 30h = 30$ gives $h = 0.5$.</li>
+      </ul>
+      <p>Open-page wins when more than half of the accesses hit the open row. A streaming loop over an array has a very high hit rate, so it favors open-page; a linked-list pointer chase lands on random rows and favors close-page.</p>
+    </div>
+
+    <p>Real controllers adapt. They use open-page by default and close rows early once the row-hit rate drops. With 100 or more cores sharing a channel, the requests reaching each bank come from many unrelated threads and have little row locality, so server controllers lean toward close-page behavior.</p>
+
+    <h2 id="pin-utilization">Keeping the data pins busy</h2>
+
+    <p>The data pins are the scarcest resource in a memory system: the number of pins on a package is limited, and every byte must cross them. Yet with the simple protocol above, the pins carry data only during the column access. Consider four accesses, the second to the same row as the first: PRE, ACT, RD; then RD alone; then PRE, ACT, RD; then PRE, ACT, RD. The pins sit idle through every precharge and activation, so they are busy only a small fraction of the time. Four techniques fix this.</p>
+
+    <h3>Burst mode</h3>
+
+    <p>The first fix is to <strong>amortize the fixed latency over a larger transfer</strong>. In burst mode, each DRAM command describes a bulk transfer, and the chip places consecutive bits from the row buffer on the output pins in consecutive clock cycles. One PRE/ACT/RD sequence now delivers many beats of data, so the fraction of time the pins are busy rises.</p>
+
+    <h3>Banks</h3>
+
+    <p>A DRAM chip contains several independent arrays called <strong>banks</strong>, each with its own row buffer. All banks share the chip's data pins, so only one bank can transfer at a time, but the banks allow <strong>pipelining</strong>: the controller can precharge one bank, activate a row in another and send a column address to a third while a fourth transfers data. Staggering the banks lines up their data transfers back to back and keeps the pins busy. Because each bank has its own row buffer, different banks can also have different rows open at the same time.</p>
+
+    <figure>
+      <svg viewBox="0 0 720 240" width="720" role="img" aria-label="Four banks with staggered PRE, ACT and RD commands whose data transfers line up back to back on the shared pins">
+        <g font-size="13" fill="#333">
+          <text x="20" y="48">Bank 0</text><text x="20" y="83">Bank 1</text><text x="20" y="118">Bank 2</text><text x="20" y="153">Bank 3</text>
+          <text x="20" y="203">Shared data pins</text>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <rect x="100" y="30" width="70" height="26" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="135" y="48">PRE</text>
+          <rect x="180" y="30" width="70" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="215" y="48">ACT</text>
+          <rect x="260" y="30" width="70" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="295" y="48">RD</text>
+          <rect x="180" y="65" width="70" height="26" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="215" y="83">PRE</text>
+          <rect x="260" y="65" width="70" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="295" y="83">ACT</text>
+          <rect x="340" y="65" width="70" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="375" y="83">RD</text>
+          <rect x="260" y="100" width="70" height="26" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="295" y="118">PRE</text>
+          <rect x="340" y="100" width="70" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="375" y="118">ACT</text>
+          <rect x="420" y="100" width="70" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="455" y="118">RD</text>
+          <rect x="340" y="135" width="70" height="26" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/><text x="375" y="153">PRE</text>
+          <rect x="420" y="135" width="70" height="26" fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5"/><text x="455" y="153">ACT</text>
+          <rect x="500" y="135" width="70" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/><text x="535" y="153">RD</text>
+          <rect x="340" y="185" width="80" height="26" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="380" y="203">data 0</text>
+          <rect x="420" y="185" width="80" height="26" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="460" y="203">data 1</text>
+          <rect x="500" y="185" width="80" height="26" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="540" y="203">data 2</text>
+          <rect x="580" y="185" width="80" height="26" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/><text x="620" y="203">data 3</text>
+        </g>
+        <line x1="100" y1="228" x2="700" y2="228" stroke="#555" stroke-width="1.5"/>
+        <text x="700" y="222" text-anchor="end" font-size="12" fill="#333">time</text>
+      </svg>
+      <figcaption>Figure 8. Bank-level parallelism. Each bank starts one slot after the previous one, so while bank 0 transfers data, banks 1 to 3 are still precharging and activating, and the shared pins stay busy.</figcaption>
+    </figure>
+
+    <h3>Many chips per access: the DIMM and line interleaving</h3>
+
+    <p>A single chip supplies only 8 bits per beat. A <strong>DIMM</strong> (dual inline memory module) puts eight such chips side by side on a 64-bit memory bus. The memory controller sends the same command (for example, "read bank B, row R, column 0") to all eight chips at once, and each returns its own 8 bits. To the controller the DIMM looks like one DRAM module with higher capacity and a wider interface. The aggregate bandwidth is higher, but the minimum transfer granularity is now 64 bits.</p>
+
+    <p>How physical addresses map onto the chips matters a great deal. The memory controller converts each physical address into a bank, row and column. Suppose consecutive physical addresses were mapped to the same row of the same chip. Then a 64-byte cache line would come entirely from one chip, sent byte after byte over the same 8 pins: bits 0 to 7, then 8 to 15, and so on. That takes $512/8 = 64$ bus beats while the other seven chips, and 56 of the 64 bus wires, sit idle.</p>
+
+    <p>The efficient mapping <strong>interleaves physical addresses across the chips at byte granularity</strong>. Chip 0 holds bits 0 to 7 of each 64-bit word, chip 1 holds bits 8 to 15, up to chip 7 with bits 56 to 63. All eight chips transmit the first 64 bits in parallel. The controller then requests the next column, and the chips send bits 64 to 127 in parallel, and so on, using burst mode to transfer consecutive columns. The whole line takes $512/64 = 8$ beats, exactly a burst of 8. This is why DDR4 bursts are 8 beats long on a 64-bit channel with 64-byte cache lines (DDR5 uses bursts of 16 on 32-bit subchannels, which also delivers 64 bytes).</p>
+
+    <h3>The memory controller as a scheduler</h3>
+
+    <p>The memory controller receives load and store requests from the LLC and keeps them in per-bank request queues. Its goals conflict: maximize throughput, minimize latency and minimize energy. A common scheduling policy is <strong>FR-FCFS (first-ready, first-come-first-serve)</strong>. It services requests to the <strong>currently open row first</strong>, because those are "ready" to issue a column command immediately and they maximize row locality. Requests to other rows are serviced in FIFO order. FR-FCFS raises throughput but can starve a request to an unpopular row behind a stream of row hits, which is one reason the goals conflict. The controller may also <strong>coalesce</strong> several small requests into one large contiguous request to exploit burst mode.</p>
+
+    <h3>Channels</h3>
+
+    <p>Adding memory <strong>channels</strong> increases throughput by effectively widening the bus. In a dual-channel system, each channel has its own controller and its own DIMMs, and the two channels issue independent commands, so a different row and column can be read in each at the same time. A simpler arrangement uses a single controller that drives the same command to both channels in lockstep.</p>
+
+    <p>All of this explains why DRAM latency depends on many low-level factors: whether the request hits the open row, whether a precharge is needed, and how the controller buffers and reorders requests. A significant share of a modern multicore's complexity has moved into the memory controller, which schedules tens to hundreds of outstanding requests and maps physical addresses onto the DRAM geometry. It remains an active area of computer architecture research.</p>
+
+    <h2 id="hierarchy">From channel to cell</h2>
+
+    <p>The organization has one more level that the discussion so far has not named. A <strong>rank</strong> is the set of chips selected together on one channel to supply one 64-bit word. A DIMM can carry one to four ranks, which take turns using the channel. The full hierarchy is:</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>Level</th><th>Typical count</th><th>Role</th></tr>
+      <tr><td><strong>Channel</strong></td><td>2 to 12 per CPU</td><td>Independent bus: more channels, more bandwidth</td></tr>
+      <tr><td><strong>DIMM</strong></td><td>1 to 2 per channel</td><td>Shares the channel: adds capacity only</td></tr>
+      <tr><td><strong>Rank</strong></td><td>1 to 4 per DIMM</td><td>Chips that answer together to form a 64-bit word</td></tr>
+      <tr><td><strong>Chip</strong></td><td>8 to 18 per rank</td><td>Supplies 4 or 8 of the data bits</td></tr>
+      <tr><td><strong>Bank</strong></td><td>16 to 32 per chip</td><td>Own row buffer, so requests can overlap</td></tr>
+      <tr><td><strong>Row / column</strong></td><td>128K &times; 1K per bank</td><td>An open row gives fast repeat access</td></tr>
+    </table></div>
+
+    <p>The chip count of 8 to 18 per rank comes from the chip width. Eight &times;8 chips (8 data bits each) form a 64-bit word, and a ninth is added for ECC. Sixteen &times;4 chips (4 bits each) also form 64 bits, and two more give 18 with ECC.</p>
+
+    <figure>
+      <svg viewBox="0 0 740 340" width="740" role="img" aria-label="Memory hierarchy: controller, channel, DIMM with two ranks of eight chips, a chip with 16 banks, and a bank with rows, columns and a row buffer">
+        <defs>
+          <marker id="c5-arr7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+          </marker>
+        </defs>
+        <rect x="10" y="60" width="100" height="60" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="60" y="86" text-anchor="middle" font-size="12" fill="#333">Memory</text>
+        <text x="60" y="102" text-anchor="middle" font-size="12" fill="#333">controller</text>
+        <line x1="110" y1="90" x2="148" y2="90" stroke="#555" stroke-width="3"/>
+        <text x="129" y="80" text-anchor="middle" font-size="12" fill="#333">ch. 0</text>
+        <text x="60" y="140" text-anchor="middle" font-size="12" fill="#333">2&#8211;12 channels</text>
+        <text x="60" y="156" text-anchor="middle" font-size="12" fill="#333">per CPU</text>
+
+        <rect x="150" y="20" width="300" height="190" fill="#fafafa" stroke="#555" stroke-width="1.5"/>
+        <text x="300" y="200" text-anchor="middle" font-size="12" fill="#333">DIMM (1&#8211;2 per channel)</text>
+        <text x="165" y="44" font-size="12" fill="#333">Rank 0: 8 chips &#215; 8 bits = 64 bits</text>
+        <text x="165" y="114" font-size="12" fill="#333">Rank 1: 8 more chips, same bus</text>
+        <g fill="#e8eef9" stroke="#2a5db0" stroke-width="1.5">
+          <rect x="165" y="52" width="30" height="34"/><rect x="200" y="52" width="30" height="34"/>
+          <rect x="235" y="52" width="30" height="34"/><rect x="270" y="52" width="30" height="34"/>
+          <rect x="305" y="52" width="30" height="34"/><rect x="340" y="52" width="30" height="34"/>
+          <rect x="375" y="52" width="30" height="34"/>
+        </g>
+        <rect x="410" y="52" width="30" height="34" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <g fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5">
+          <rect x="165" y="122" width="30" height="34"/><rect x="200" y="122" width="30" height="34"/>
+          <rect x="235" y="122" width="30" height="34"/><rect x="270" y="122" width="30" height="34"/>
+          <rect x="305" y="122" width="30" height="34"/><rect x="340" y="122" width="30" height="34"/>
+          <rect x="375" y="122" width="30" height="34"/><rect x="410" y="122" width="30" height="34"/>
+        </g>
+
+        <line x1="440" y1="52" x2="490" y2="20" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+        <line x1="440" y1="86" x2="490" y2="170" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+        <rect x="490" y="20" width="230" height="150" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="605" y="38" text-anchor="middle" font-size="12" fill="#333">Chip: 16 banks (16&#8211;32 typical)</text>
+        <g fill="#fff" stroke="#888" stroke-width="1">
+          <rect x="510" y="48" width="45" height="24"/><rect x="560" y="48" width="45" height="24"/><rect x="610" y="48" width="45" height="24"/><rect x="660" y="48" width="45" height="24"/>
+          <rect x="510" y="77" width="45" height="24"/><rect x="560" y="77" width="45" height="24"/><rect x="610" y="77" width="45" height="24"/><rect x="660" y="77" width="45" height="24"/>
+          <rect x="510" y="106" width="45" height="24"/><rect x="560" y="106" width="45" height="24"/><rect x="660" y="106" width="45" height="24"/>
+          <rect x="510" y="135" width="45" height="24"/><rect x="560" y="135" width="45" height="24"/><rect x="610" y="135" width="45" height="24"/><rect x="660" y="135" width="45" height="24"/>
+        </g>
+        <rect x="610" y="106" width="45" height="24" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+
+        <line x1="610" y1="130" x2="490" y2="200" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+        <line x1="655" y1="130" x2="720" y2="200" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+        <rect x="490" y="200" width="230" height="130" fill="#f8e5e0" stroke="#b5523b" stroke-width="1.5"/>
+        <text x="605" y="218" text-anchor="middle" font-size="12" fill="#333">Bank: 128K rows &#215; 1K columns</text>
+        <g stroke="#bbb" stroke-width="1">
+          <line x1="510" y1="236" x2="700" y2="236"/><line x1="510" y1="248" x2="700" y2="248"/>
+          <line x1="510" y1="260" x2="700" y2="260"/><line x1="510" y1="272" x2="700" y2="272"/>
+        </g>
+        <rect x="510" y="228" width="190" height="56" fill="none" stroke="#555" stroke-width="1"/>
+        <rect x="510" y="290" width="190" height="16" fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5"/>
+        <text x="605" y="302" text-anchor="middle" font-size="11" fill="#333">own row buffer</text>
+        <text x="605" y="323" text-anchor="middle" font-size="12" fill="#333">open row: fast repeat access</text>
+
+        <g font-size="12" fill="#333">
+          <text x="20" y="245">Example: 32 GB DDR4 DIMM = 2 ranks &#215; 8 chips &#215; 16 Gb (2 GB)</text>
+          <text x="20" y="265">Each chip = 16 banks &#215; 128K rows &#215; 1K columns &#215; 8 bits</text>
+          <text x="20" y="285">With ECC: a ninth chip per rank (72-bit bus)</text>
+          <text x="20" y="305">Channels add bandwidth; DIMMs and ranks add capacity;</text>
+          <text x="20" y="321">banks add overlap; open rows add speed.</text>
+        </g>
+      </svg>
+      <figcaption>Figure 9. The organization from channel to cell. One channel connects to a DIMM with two ranks of eight chips; the highlighted chip is expanded to show its 16 banks; each bank is an array of rows and columns with its own row buffer.</figcaption>
+    </figure>
+
+    <div class="box example"><span class="box-title">Worked example: capacity of a 32 GB DDR4 DIMM</span>
+      <p>A 32 GB DDR4 DIMM is built as 2 ranks &times; 8 chips &times; 16 Gb per chip. Each chip is 16 banks &times; 128K rows &times; 1K columns &times; 8 bits.</p>
+      <ul>
+        <li>Per chip: $16\times 2^{17}\times 2^{10}\times 8 = 2^4\cdot 2^{17}\cdot 2^{10}\cdot 2^3 = 2^{34}$ bits = 16 Gb = 2 GB.</li>
+        <li>Per DIMM: $2\times 8\times 2\text{ GB} = 32$ GB.</li>
+        <li>Each chip is &times;8, so the 8 chips of a rank supply $8\times 8 = 64$ data bits. With ECC, a ninth chip per rank supplies the 8 check bits.</li>
+        <li>One row of one chip is $1\text{K}\times 8$ bits = 8 Kbits = 1 KB; across the 8 chips of a rank, an open row spans 8 KB. (The simplified array earlier used 2 Kbit rows.)</li>
+      </ul>
+    </div>
+
+    <h3>Reading the configuration of a real machine</h3>
+
+    <p>On Linux, <code>sudo dmidecode -t memory</code> reports the installed memory. The lecture showed this illustrative output for one slot of a DDR5 server (fields vary by vendor):</p>
+<pre><code>Locator:     DIMM_A1
+Size:        32 GB
+Type:        DDR5
+Speed:       4800 MT/s
+Rank:        2
+Total Width: 72 bits   Data Width: 64 bits</code></pre>
+    <p>"Rank: 2" means two sets of chips share this DIMM. The 72-bit total width against a 64-bit data width means 8 ECC check bits. The speed gives $4800\text{ MT/s}\times 8\text{ B} = 38.4$ GB/s per channel. Counting the populated locators tells you how many channels are in use, and the peak bandwidth of the server is the number of channels times 38.4 GB/s (for example, 8 channels give 307 GB/s and 12 give 461 GB/s).</p>
+
+    <h2 id="bandwidth">Bandwidth, timings and the bandwidth wall</h2>
+
+    <p><strong>DDR</strong> stands for double data rate: data moves on both the rising and falling clock edges, so the transfer rate in mega-transfers per second (MT/s) is twice the I/O clock frequency. Peak bandwidth follows directly:</p>
+    $$BW_\text{channel} = \frac{\text{bus width (bits)}}{8}\times f_\text{clock}\times 2 = 8\text{ B}\times\text{transfer rate (MT/s)}$$
+    $$BW_\text{peak} = N_\text{channels}\times 8\text{ B}\times\text{transfer rate}$$
+
+    <div class="box example"><span class="box-title">Worked example: DDR4-2400 and DDR5-4800</span>
+      <p><strong>DDR4-2400</strong> (as on the Intel Core i7-7700K, which supports 2 channels): $64\text{ bits}\times 1.2\text{ GHz}\times 2 = 8\text{ B}\times 2.4\times 10^9/\text{s} = 19.2$ GB/s per channel, so 38.4 GB/s with 2 channels.</p>
+      <p><strong>DDR5-4800:</strong> $64\text{ bits}\times 2.4\text{ GHz}\times 2 = 38.4$ GB/s per channel.</p>
+      <p><strong>Latency in nanoseconds.</strong> DRAM timings are labeled CL-tRCD-tRP in clock cycles, for example 40-39-39 for DDR5-4800 and 16-16-16 for DDR4-2400. Since the clock is half the transfer rate,</p>
+      $$t_{CL}[\text{ns}] = \frac{CL\ [\text{cycles}]}{f_\text{clock}} = \frac{CL\times 2000}{\text{MT/s}}$$
+      <ul>
+        <li>DDR5-4800, CL40: $40/2.4\text{ GHz} = 40\times 2000/4800 \approx 16.7$ ns.</li>
+        <li>DDR4-2400, CL16: $16/1.2\text{ GHz} \approx 13.3$ ns (about 13 ns).</li>
+      </ul>
+      <p>The newer, faster interface has a higher CAS latency in nanoseconds: the cycle count grew faster than the clock.</p>
+    </div>
+
+    <h3>The bandwidth wall</h3>
+
+    <div class="table-wrap"><table>
+      <tr><th>System</th><th class="num">Cores</th><th class="num">Channels</th><th class="num">Peak bandwidth</th><th class="num">Per core</th></tr>
+      <tr><td>Core i7-7700K (2017), DDR4-2400</td><td class="num">4</td><td class="num">2</td><td class="num">38 GB/s</td><td class="num">9.6 GB/s</td></tr>
+      <tr><td>Xeon Platinum 8480+ (2023), DDR5-4800</td><td class="num">56</td><td class="num">8</td><td class="num">307 GB/s</td><td class="num">5.5 GB/s</td></tr>
+      <tr><td>EPYC 9654 (2022), DDR5-4800</td><td class="num">96</td><td class="num">12</td><td class="num">461 GB/s</td><td class="num">4.8 GB/s</td></tr>
+      <tr><td>EPYC 9965 (2024), DDR5-6400</td><td class="num">192</td><td class="num">12</td><td class="num">614 GB/s</td><td class="num">3.2 GB/s</td></tr>
+    </table></div>
+
+    <p>The peak numbers follow from the formula: $2\times 19.2 = 38.4$, $8\times 38.4 = 307$, $12\times 38.4 = 461$, and $12\times 8\text{ B}\times 6.4\text{ GT/s} = 614$ GB/s. Dividing by the core count gives the last column. This is the <strong>bandwidth wall</strong>: core counts grow faster than memory channels, which are limited by package pins, so each core gets less bandwidth with every generation. Latency in nanoseconds has not improved either. Over 1999 to 2017, DRAM chip capacity improved about 128 times (denser chips, which is what the market paid for), bandwidth about 20 times (faster interfaces), and latency only about 1.3 times (source: K. Chang, PhD thesis, CMU 2017).</p>
+
+    <div class="box example"><span class="box-title">Worked example: feeding 192 cores</span>
+      <p>An EPYC 9965 has 192 cores and 12 channels of DDR5-6400. A memory-streaming loop (summing a 10 GB array) needs about 20 GB/s per core to run at full speed. How many cores can the memory system keep busy?</p>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>Calculation</th><th>Result</th></tr>
+        <tr><td>Available</td><td>12 channels &times; 8 B &times; 6.4 GT/s</td><td>614 GB/s</td></tr>
+        <tr><td>Demanded</td><td>192 cores &times; 20 GB/s</td><td>3,840 GB/s, about 6 times too much</td></tr>
+        <tr><td>Cores fed</td><td>614 / 20</td><td>about 31, or 16% of the chip</td></tr>
+      </table></div>
+      <p>The other ~160 cores wait on the memory bus. For memory-bound code, bandwidth per core sets performance, not core count. The levers are reuse in caches (if the data fit in the 384 MB L3, the cores could stream from on-chip cache at much higher aggregate bandwidth; a 10 GB array does not), more wires (HBM, below), and data layouts that keep rows open.</p>
+    </div>
+
+    <div class="box lab"><span class="box-title">In the labs</span>
+      <p>The forward pass in <a href="labs.html#lab5">Lab 5</a> is a direct instance of the bandwidth wall. Each forward pass reads all 465.8 MB of the model's weights, and the measured time was 6.07 ms, so the achieved bandwidth is $465.8\text{ MB}/6.07\text{ ms} \approx 77$ GB/s. That is about what two DDR5-4800 channels can deliver at peak. Once the weights must be streamed from DRAM on every pass, adding compute or threads stops helping, and the useful optimizations are the ones that reduce bytes moved.</p>
+    </div>
+
+    <h2 id="stacking">Moving memory closer: HBM, DRAM flavors and CXL</h2>
+
+    <p>Since latency barely improved and pins limit bandwidth, the industry's response has been to move memory closer to the processor. Shorter wires allow many more of them, giving <strong>shorter but wider</strong> interfaces.</p>
+
+    <h3>3D stacking and HBM</h3>
+
+    <p>The enabling technology is <strong>3D stacking</strong> of DRAM dies. The dies in a stack are connected by <strong>through-silicon vias (TSVs)</strong>, vertical connections that run through the silicon and provide a highly parallel link between the DRAM layers and a base <strong>logic layer</strong>. The logic layer acts as the memory controller interface and manages requests from the processor. The stack and the processor sit side by side on a silicon <strong>interposer</strong>, which provides thousands of short, fine-pitch wires between them. Two technologies used this approach: the <strong>Hybrid Memory Cube (HMC)</strong> from Micron and Intel, now discontinued, and <strong>High-Bandwidth Memory (HBM)</strong>, today's standard, with a <strong>1,024-bit interface per stack</strong> (2,048 bits in HBM4).</p>
+
+    <figure>
+      <svg viewBox="0 0 720 290" width="720" role="img" aria-label="HBM cross-section: four DRAM dies on a logic die joined by TSVs, next to a GPU die on a silicon interposer on the package substrate">
+        <text x="220" y="40" text-anchor="middle" font-size="13" fill="#333" font-weight="600">HBM stack</text>
+        <g fill="#fbf1de" stroke="#c08a2c" stroke-width="1.5">
+          <rect x="120" y="50" width="200" height="24"/><rect x="120" y="80" width="200" height="24"/>
+          <rect x="120" y="110" width="200" height="24"/><rect x="120" y="140" width="200" height="24"/>
+        </g>
+        <g font-size="12" fill="#333" text-anchor="middle">
+          <text x="220" y="67">HBM DRAM die</text><text x="220" y="97">HBM DRAM die</text>
+          <text x="220" y="127">HBM DRAM die</text><text x="220" y="157">HBM DRAM die</text>
+        </g>
+        <rect x="110" y="170" width="220" height="26" fill="#edf4e6" stroke="#5c8a3a" stroke-width="1.5"/>
+        <text x="200" y="188" text-anchor="middle" font-size="12" fill="#333">Logic die (base layer)</text>
+        <rect x="290" y="174" width="34" height="18" fill="#fff" stroke="#5c8a3a" stroke-width="1"/>
+        <text x="307" y="187" text-anchor="middle" font-size="11" fill="#333">PHY</text>
+        <g stroke="#5c8a3a" stroke-width="3">
+          <line x1="140" y1="50" x2="140" y2="170"/><line x1="152" y1="50" x2="152" y2="170"/>
+          <line x1="288" y1="50" x2="288" y2="170"/><line x1="300" y1="50" x2="300" y2="170"/>
+        </g>
+        <line x1="300" y1="96" x2="352" y2="78" stroke="#555" stroke-width="1"/>
+        <text x="356" y="76" font-size="12" fill="#333">TSVs (vertical links</text>
+        <text x="356" y="92" font-size="12" fill="#333">through each die)</text>
+        <rect x="430" y="150" width="200" height="46" fill="#f1eaf6" stroke="#7d5a9e" stroke-width="1.5"/>
+        <text x="530" y="178" text-anchor="middle" font-size="13" fill="#333">GPU / CPU / SoC die</text>
+        <rect x="80" y="200" width="580" height="24" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+        <text x="560" y="216" text-anchor="middle" font-size="12" fill="#333">Silicon interposer</text>
+        <g stroke="#2a5db0" stroke-width="1.5" fill="none">
+          <polyline points="310,196 310,208 440,208 440,196"/>
+          <polyline points="320,196 320,214 450,214 450,196"/>
+        </g>
+        <text x="375" y="190" text-anchor="middle" font-size="12" fill="#333">1,024 wires</text>
+        <rect x="40" y="228" width="660" height="22" fill="#555" stroke="#555" stroke-width="1.5"/>
+        <text x="370" y="243" text-anchor="middle" font-size="12" fill="#fff">Package substrate</text>
+        <g fill="#888">
+          <circle cx="80" cy="260" r="6"/><circle cx="140" cy="260" r="6"/><circle cx="200" cy="260" r="6"/><circle cx="260" cy="260" r="6"/>
+          <circle cx="320" cy="260" r="6"/><circle cx="380" cy="260" r="6"/><circle cx="440" cy="260" r="6"/><circle cx="500" cy="260" r="6"/>
+          <circle cx="560" cy="260" r="6"/><circle cx="620" cy="260" r="6"/><circle cx="680" cy="260" r="6"/>
+        </g>
+      </svg>
+      <figcaption>Figure 10. Cross-section of an HBM package (after an AMD diagram). DRAM dies are stacked on a logic die and joined by TSVs; the stack and the processor die sit next to each other on a silicon interposer, which carries a 1,024-bit interface between them.</figcaption>
+    </figure>
+
+    <p>GPUs adopted HBM early. The AMD Radeon Fury (2015) used four HBM stacks with a 1,024-bit interface each, a 4,096-bit interface in total, for 512 GB/s. The NVIDIA P100 (2016) used four HBM2 stacks (again 4,096 bits) for 720 GB/s peak and $4\times 4\text{ GB} = 16$ GB of capacity. The Intel Xeon Phi Knights Landing processor took a similar approach for a CPU with <strong>MCDRAM</strong>: 16 GB of in-package stacked DRAM that could be used either as a 16 GB last-level cache or as a separate 16 GB address space ("flat mode"), allocated with calls such as <code>hbw_malloc(sizeof(float) * 1024)</code>. Intel claimed roughly the same latency as DDR4, about 5 times the bandwidth, and about 5 times less energy per bit transferred. The chip itself had 36 tiles connected by a 2D mesh, with eight MCDRAM stacks and two DDR4 controllers in the package.</p>
+
+    <h3>Why AI accelerators use HBM</h3>
+
+    <div class="table-wrap"><table>
+      <tr><th>Memory system</th><th class="num">Peak bandwidth (GB/s)</th></tr>
+      <tr><td>One DDR5-4800 channel</td><td class="num">38</td></tr>
+      <tr><td>Server CPU, 12 &times; DDR5-6400</td><td class="num">614</td></tr>
+      <tr><td>One HBM3E stack</td><td class="num">1,200</td></tr>
+      <tr><td>NVIDIA H200 GPU, 141 GB of HBM3E</td><td class="num">4,800</td></tr>
+    </table></div>
+
+    <p>An HBM3E stack has 1,024 data wires at about 9 Gb/s each: $1024\times 9\text{ Gb/s} = 9{,}216$ Gb/s, about 1,150 GB/s or 1.2 TB/s. Generating one token of LLM output reads every weight of the model once, so for a single sequence the token rate is bounded by memory bandwidth:</p>
+    $$\text{tokens/s} \lesssim \frac{\text{memory bandwidth}}{\text{model size in bytes}}$$
+
+    <div class="box example"><span class="box-title">Worked example: decode speed for a 40 GB model</span>
+      <ul>
+        <li>On the server CPU: $614\text{ GB/s} / 40\text{ GB} \approx 15$ tokens/s.</li>
+        <li>On the H200: $4{,}800\text{ GB/s} / 40\text{ GB} = 120$ tokens/s.</li>
+      </ul>
+      <p>Both numbers are per sequence. The price of HBM is that capacity is fixed when the package is built, the cost per GB is higher, and supply is tight. <a href="09-accelerators-datacenters.html">Chapter 9</a> returns to this when it covers accelerators.</p>
+    </div>
+
+    <h3>One cell, four packages</h3>
+
+    <p>Every mainstream DRAM product uses the same 1T1C cell. They differ in how many wires reach the chips and how far the signals travel. More wires and shorter wires buy bandwidth and energy efficiency, at the cost of capacity and flexibility.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th></th><th>DDR5</th><th>LPDDR5X</th><th>GDDR7</th><th>HBM3E</th></tr>
+      <tr><td>Where</td><td>Servers and desktops, on DIMMs</td><td>Phones, laptops, NVIDIA Grace: soldered next to the SoC</td><td>Consumer and gaming GPUs</td><td>AI accelerators: stacked on the package</td></tr>
+      <tr><td>Interface</td><td>64-bit channel (2 &times; 32)</td><td>16/32-bit channels, low voltage</td><td>32 bits per chip, very fast pins</td><td>1,024 bits per stack of 8 to 12 dies</td></tr>
+      <tr><td>Bandwidth</td><td>~51 GB/s per channel (6400 MT/s)</td><td>~68 GB/s per 64-bit package (8533 MT/s)</td><td>~128 GB/s per chip (32 Gb/s per pin)</td><td>~1.2 TB/s per stack</td></tr>
+      <tr><td>Capacity</td><td>Up to 256 GB per DIMM; TBs per socket</td><td>Up to 128 GB soldered; 480 GB on Grace</td><td>2 to 3 GB per chip; 16 to 32 GB per card</td><td>24 to 36 GB per stack; 141 to 192 GB per GPU</td></tr>
+      <tr><td>Trade-off</td><td>Expandable, cheapest per GB</td><td>Lowest energy per bit; not upgradable</td><td>Most bandwidth per dollar; small capacity</td><td>Most bandwidth; costliest, fixed at build</td></tr>
+    </table></div>
+
+    <p>The bandwidth row follows the same formula as before: DDR5-6400 gives $8\text{ B}\times 6.4 = 51.2$ GB/s, LPDDR5X gives $8\text{ B}\times 8.533 \approx 68.3$ GB/s per 64-bit package, and GDDR7 gives $32\times 32\text{ Gb/s}/8 = 128$ GB/s per chip.</p>
+
+    <h3>CXL: memory beyond the DIMM slot</h3>
+
+    <p><strong>Compute Express Link (CXL)</strong> attaches DRAM over PCIe wiring. The OS sees CXL memory as a <strong>NUMA node without CPUs</strong>: ordinary load/store memory, but farther away (<a href="06-multicore.html">Chapter 6</a> discusses NUMA). The CXL link adds roughly 70 to 90 ns, about one NUMA hop, so CXL memory takes roughly 170 to 190 ns against about 100 ns for local DDR5. CXL offers three things:</p>
+    <ul>
+      <li><strong>Expansion:</strong> more capacity and bandwidth than the DIMM slots allow.</li>
+      <li><strong>Pooling:</strong> several servers share one memory pool and recover memory that would otherwise be stranded in individual servers (up to 25% at Azure).</li>
+      <li><strong>Re-use:</strong> older DDR4 placed behind CXL lowers cost and embodied carbon.</li>
+    </ul>
+    <p>The cost is that the OS must now tier hot and cold pages, keeping frequently used pages in local DRAM and moving cold ones to the slower pool.</p>
+
+    <h3>Moving compute to memory</h3>
+
+    <p>Instead of moving memory closer to compute, one can move compute into the memory. <strong>Processing in memory (PIM)</strong> minimizes data movement, improves effective memory performance and saves energy per unit of work. It helps most for bandwidth-intensive workloads with significant parallelism. The commercial example shown in lecture is UPMEM: a host CPU is connected to both ordinary DRAM and PIM-enabled DIMMs, whose chips each contain eight small processors. Each processor has a multi-stage pipeline, a 24 KB instruction memory, a 64 KB working memory, and a DMA engine connected over a 64-bit path to its own 64 MB DRAM bank.</p>
+
+    <div class="box key"><span class="box-title">Key idea</span>
+      <p>The same DRAM cell is packaged for different goals: DDR5 for capacity, LPDDR for energy, HBM for bandwidth and CXL for pooling. All of them respond to the same trend: capacity and bandwidth have scaled, latency has not, and pins are scarce.</p>
+    </div>
+
+    <h2 id="summary">Summary</h2>
+    <ul>
+      <li>Virtual memory treats main memory as a fully associative, write-back cache for disk, with software replacement and large pages, because a page fault costs millions of cycles. Today its main value is indirection: protection, isolation, relocation and sharing.</li>
+      <li>Offset bits = $\log_2$(page size); VPN = VA bits minus offset; PPN = PA bits minus offset. A flat table costs $2^{\text{VA}}/\text{page}\times\text{PTE}$ bytes, so real systems use multilevel tables, where unused regions need no tables (12 KB instead of 4 MB in the lecture example).</li>
+      <li>x86-64 uses four levels of 9-bit indices because a 4 KB node holds 512 eight-byte PTEs. A TLB miss costs up to 4 dependent reads natively and up to 24 under virtualization.</li>
+      <li>Page faults trap to the OS. Demand paging allocates on first touch, copy-on-write shares frames until a write, minor faults cost about 1 &micro;s and major faults 100 &micro;s to 10 ms.</li>
+      <li>The TLB caches translations. Virtual L1 caches suffer from homonyms and synonyms; VIPT caches index with page-offset bits while the TLB translates, which requires cache size / associativity &le; page size.</li>
+      <li>TLB reach = entries &times; page size. Huge pages increase reach 512 times and help most for large random-access working sets, but they need contiguous memory and can bloat sparse footprints.</li>
+      <li>DRAM uses one transistor and one capacitor per bit: dense and cheap, but reads are destructive and cells leak. Refresh costs about 4.5% of a DDR4 chip's time; ECC (SECDED) uses a ninth chip.</li>
+      <li>Row hit = CL, closed row = tRCD + CL, row conflict = tRP + tRCD + CL (about 15, 30 and 45 ns). Open-page wins when more than half of the accesses hit the open row.</li>
+      <li>Burst mode, banks, byte interleaving across the chips of a rank, FR-FCFS scheduling and multiple channels all exist to keep the scarce data pins busy.</li>
+      <li>Peak bandwidth = channels &times; 8 B &times; MT/s. Per-core bandwidth has fallen from 9.6 GB/s (2017) to 3.2 GB/s (2024), and latency has improved only about 1.3 times since 1999.</li>
+      <li>HBM stacks DRAM next to the processor with 1,024-bit interfaces; LLM decode speed is bounded by bandwidth divided by model size. CXL adds pooled memory at about one NUMA hop.</li>
+    </ul>
+
+    <h2 id="practice">Practice questions</h2>
+
+    <details class="qa"><summary>A system has a 32-bit virtual address, 8 KB pages, 2 GB of physical memory and 4-byte PTEs. How many bits are in the VPN and PPN, and how large is a flat page table?</summary>
+      <p>Offset = $\log_2 8192 = 13$ bits. VPN = $32 - 13 = 19$ bits, so there are $2^{19}$ = 512K virtual pages. PA = $\log_2 2^{31} = 31$ bits, so PPN = $31 - 13 = 18$ bits. A flat table needs $2^{19}\times 4\text{ B} = 2$ MB per process.</p>
+    </details>
+
+    <details class="qa"><summary>Using the lecture's two-level setup (32-bit VA, 4 KB pages, 4-byte PTEs, one-page tables), how much page-table memory does a program need if it uses the lowest 6 MB and the highest 1 MB of its address space?</summary>
+      <p>Each second-level table maps $1\text{K}\times 4\text{ KB} = 4$ MB. The lowest 6 MB spans two 4 MB regions, so it needs 2 second-level tables; the highest 1 MB needs 1 more. The total is 1 first-level table plus 3 second-level tables: $4\times 4\text{ KB} = 16$ KB.</p>
+    </details>
+
+    <details class="qa"><summary>Why does x86-64 use 9-bit page-table indices, and how many levels would a 57-bit virtual address need with the same page and PTE sizes?</summary>
+      <p>A page-table node is one 4 KB page and each PTE is 8 bytes, so a node has $4096/8 = 512 = 2^9$ entries, indexed by 9 bits. With a 57-bit VA, the VPN has $57 - 12 = 45$ bits, and $45/9 = 5$ levels.</p>
+    </details>
+
+    <details class="qa"><summary>A virtual machine runs a guest with 4-level page tables on a host that also uses 4-level page tables. What is the worst-case number of memory reads on a TLB miss? What if the host used 2 MB pages so its walks had 3 levels?</summary>
+      <p>The worst case is $(g+1)(h+1) - 1$. With $g = h = 4$: $5\times 5 - 1 = 24$ reads, against 4 natively. With $h = 3$: $5\times 4 - 1 = 19$ reads. Shorter host walks are one reason huge pages matter more in the cloud.</p>
+    </details>
+
+    <details class="qa"><summary>What are homonyms and synonyms, and which cache organization avoids both?</summary>
+      <p>A homonym is one virtual address that maps to different physical addresses in different processes; a virtual cache would return the previous process's data unless it is flushed on a context switch or tagged with a process ID. A synonym is two virtual addresses that map to the same physical address (shared libraries, copy-on-write); a virtual cache could hold two copies that disagree. A physically tagged cache avoids both, and a VIPT design keeps it fast by indexing with page-offset bits in parallel with the TLB lookup.</p>
+    </details>
+
+    <details class="qa"><summary>A designer wants a 64 KB L1 data cache with 64-byte lines that is VIPT with 4 KB pages. What is the minimum associativity? What would it be with 16 KB pages?</summary>
+      <p>VIPT requires cache size / associativity &le; page size. With 4 KB pages: $64/4 = 16$ ways. With 16 KB pages: $64/16 = 4$ ways. This is the same argument as Zen 5's 48 KB, 12-way L1 versus Apple's 128 KB, 8-way L1.</p>
+    </details>
+
+    <details class="qa"><summary>A core has a 2,048-entry L2 TLB. What is its reach with 4 KB and with 2 MB pages, and how many entries would a 64 GB working set need at each size?</summary>
+      <p>Reach: $2048\times 4\text{ KB} = 8$ MB, and $2048\times 2\text{ MB} = 4$ GB. Entries for 64 GB: $64\text{ GB}/4\text{ KB} = 2^{36}/2^{12} = 2^{24} \approx 16.8$M entries with 4 KB pages, and $2^{36}/2^{21} = 2^{15} = 32{,}768$ entries with 2 MB pages, still 16 times the TLB. With 1 GB pages it would need 64.</p>
+    </details>
+
+    <details class="qa"><summary>In the lecture's experiment, a 4 KB-stride pattern took a TLB miss on every load, yet huge pages helped by only 5%. Why?</summary>
+      <p>Consecutive pages have consecutive PTEs, and eight 8-byte PTEs share one 64-byte cache line. Each page walk therefore hits in the data cache and is cheap. Huge pages pay off when the walks themselves miss in the caches, as with random accesses over a large footprint (1.37 times faster in the experiment).</p>
+    </details>
+
+    <details class="qa"><summary>A DRAM part has CL = tRCD = tRP = 14 ns. Give the latency of a row hit, a closed-bank access and a row conflict, and find the row-hit rate above which an open-page policy beats close-page.</summary>
+      <p>Row hit = CL = 14 ns. Closed bank = tRCD + CL = 28 ns. Row conflict = tRP + tRCD + CL = 42 ns. Open-page averages $14h + 42(1-h)$; close-page always pays 28 ns. Setting $42 - 28h = 28$ gives $h = 0.5$, so open-page wins above a 50% row-hit rate (whenever the three timings are equal, the break-even is 50%).</p>
+    </details>
+
+    <details class="qa"><summary>A DDR5-5600 module has timings 46-45-45. What is the CAS latency in nanoseconds, and what is the peak bandwidth of an 8-channel system?</summary>
+      <p>The clock is $5600/2 = 2.8$ GHz, so CL = $46/2.8 \approx 16.4$ ns. Per channel: $5600\text{ MT/s}\times 8\text{ B} = 44.8$ GB/s. Eight channels: $8\times 44.8 = 358.4$ GB/s.</p>
+    </details>
+
+    <details class="qa"><summary>A DDR4 chip refreshes every 7.8 &micro;s, and each refresh keeps it busy for 550 ns (a larger chip than the lecture's 8 Gb part). What fraction of time is lost to refresh, and why does the overhead grow with capacity?</summary>
+      <p>$550\text{ ns}/7.8\ \mu\text{s} \approx 7.1\%$, compared with about 4.5% for the 8 Gb chip with 350 ns. A larger chip has more rows, all of which must still be refreshed within the same 64 ms window, so each refresh command must do more work.</p>
+    </details>
+
+    <details class="qa"><summary>Why does a 64-byte cache-line read from a rank of eight &times;8 chips take 8 bus beats when the line is byte-interleaved, and 64 beats if the whole line lives in one chip?</summary>
+      <p>A line is 512 bits. Interleaved, all eight chips deliver 8 bits each per beat, 64 bits in total, so $512/64 = 8$ beats, one burst of 8. In a single chip, only that chip's 8 pins carry data: $512/8 = 64$ beats, with 56 of the 64 bus wires idle.</p>
+    </details>
+
+    <details class="qa"><summary>A 70 GB model is served on a GPU with 3.35 TB/s of HBM. Estimate the maximum single-sequence decode rate. How many DDR5-6400 channels would a CPU need to match it?</summary>
+      <p>tokens/s &le; $3350/70 \approx 48$ tokens/s. A DDR5-6400 channel gives $8\text{ B}\times 6.4 = 51.2$ GB/s, so matching 3,350 GB/s would need about $3350/51.2 \approx 65$ channels, far beyond the 12 of today's largest server CPUs. This is why accelerators use HBM.</p>
+    </details>
+
+    <details class="qa"><summary>A 128-core server with 8 channels of DDR5-4800 runs a streaming kernel that needs 12 GB/s per core. How many cores can run at full speed?</summary>
+      <p>Available: $8\times 8\text{ B}\times 4.8\text{ GT/s} = 307$ GB/s. Demanded: $128\times 12 = 1{,}536$ GB/s, five times too much. Cores fed: $307/12 \approx 25$, about 20% of the chip. The remaining cores wait on memory.</p>
+    </details>
+
+    <h3 id="quiz-style">Quiz-style problems</h3>
+    <p>These problems follow the format of the course's short quizzes: several connected parts, a calculation or a trace
+    table, and a question that asks you to explain or to propose a change. Try each on paper before opening the answer.</p>
+
+    <div class="quiz-problem">
+      <h4>Problem 1: Translating a trace with a small TLB</h4>
+      <p>A toy machine has 12-bit virtual addresses, 11-bit physical addresses and 256-byte pages. The running process has
+      the page table below; VPNs 8 to 15 are all invalid. The TLB is <a href="#tlb">fully associative</a>, holds 2
+      entries, uses LRU replacement and starts empty. A hit or a successful page-table walk makes that entry the most
+      recently used. A page fault leaves the TLB unchanged (the OS repairs the page table and the access restarts, which
+      is not modeled here).</p>
+      <div class="table-wrap"><table>
+        <tr><th>VPN</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th></tr>
+        <tr><td>Valid</td><td>1</td><td>0</td><td>1</td><td>1</td><td>0</td><td>1</td><td>1</td><td>0</td></tr>
+        <tr><td>PPN</td><td>5</td><td>&ndash;</td><td>4</td><td>7</td><td>&ndash;</td><td>0</td><td>3</td><td>&ndash;</td></tr>
+      </table></div>
+      <ol type="a">
+        <li>How many bits are the page offset, the VPN and the PPN?</li>
+        <li>The program issues these virtual addresses in order: <code>0x2A4, 0x2F0, 0x510, 0x31C, 0x208, 0x438, 0x61C, 0x2B0</code>.
+        Complete the table. Row 1 is done as an example; list the TLB contents with the least recently used entry first.</li>
+        <li>What is the TLB hit rate? How many hits would a 3-entry LRU TLB give on the same trace?</li>
+        <li>Access 5 (<code>0x208</code>) misses even though page 2 was used only two accesses earlier. Explain why.</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>#</th><th>VA</th><th>VPN</th><th>Offset</th><th>TLB</th><th>PPN or fault</th><th>PA</th><th>TLB after (LRU first)</th></tr>
+        <tr><td>1</td><td><code>0x2A4</code></td><td>2</td><td><code>0xA4</code></td><td>miss</td><td>4</td><td><code>0x4A4</code></td><td>2</td></tr>
+        <tr><td>2</td><td><code>0x2F0</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>3</td><td><code>0x510</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>4</td><td><code>0x31C</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>5</td><td><code>0x208</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>6</td><td><code>0x438</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>7</td><td><code>0x61C</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>8</td><td><code>0x2B0</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Offset = $\log_2 256 = 8$ bits. VPN = $12 - 8 = 4$ bits (16 virtual pages). PPN = $11 - 8 = 3$ bits (8 frames).</p>
+        <p><strong>(b)</strong> Split each address into VPN (top hex digit) and offset (low two hex digits), look the VPN up in the TLB, and on a miss read the page table. The PA is the PPN followed by the unchanged offset.</p>
+        <div class="table-wrap"><table>
+          <tr><th>#</th><th>VA</th><th>VPN</th><th>Offset</th><th>TLB</th><th>PPN or fault</th><th>PA</th><th>TLB after (LRU first)</th></tr>
+          <tr><td>1</td><td><code>0x2A4</code></td><td>2</td><td><code>0xA4</code></td><td>miss</td><td>4</td><td><code>0x4A4</code></td><td>2</td></tr>
+          <tr><td>2</td><td><code>0x2F0</code></td><td>2</td><td><code>0xF0</code></td><td>hit</td><td>4</td><td><code>0x4F0</code></td><td>2</td></tr>
+          <tr><td>3</td><td><code>0x510</code></td><td>5</td><td><code>0x10</code></td><td>miss</td><td>0</td><td><code>0x010</code></td><td>2, 5</td></tr>
+          <tr><td>4</td><td><code>0x31C</code></td><td>3</td><td><code>0x1C</code></td><td>miss</td><td>7</td><td><code>0x71C</code></td><td>5, 3 (evicts 2)</td></tr>
+          <tr><td>5</td><td><code>0x208</code></td><td>2</td><td><code>0x08</code></td><td>miss</td><td>4</td><td><code>0x408</code></td><td>3, 2 (evicts 5)</td></tr>
+          <tr><td>6</td><td><code>0x438</code></td><td>4</td><td><code>0x38</code></td><td>miss</td><td>page fault (valid = 0)</td><td>none</td><td>3, 2 (unchanged)</td></tr>
+          <tr><td>7</td><td><code>0x61C</code></td><td>6</td><td><code>0x1C</code></td><td>miss</td><td>3</td><td><code>0x31C</code></td><td>2, 6 (evicts 3)</td></tr>
+          <tr><td>8</td><td><code>0x2B0</code></td><td>2</td><td><code>0xB0</code></td><td>hit</td><td>4</td><td><code>0x4B0</code></td><td>6, 2</td></tr>
+        </table></div>
+        <p><strong>(c)</strong> Two hits (accesses 2 and 8) out of 8, so the hit rate is $2/8 = 25\%$. With 3 entries nothing is evicted until access 7, so access 5 also hits (the TLB holds 2, 5, 3 and then 5, 3, 2). That gives 3 hits, $3/8 = 37.5\%$.</p>
+        <p><strong>(d)</strong> Between accesses 2 and 5 the program touched two other pages (5 and 3), and a 2-entry TLB can keep only the two most recent distinct pages. Page 2 had the oldest last use when page 3 arrived, so LRU evicted it. This is a capacity miss: the working set of three pages does not fit in two entries.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>A page fault is not a TLB miss that gets filled. The PTE is invalid, so there is nothing to put in the TLB, and the TLB contents stay as they were. Also copy the offset unchanged and replace only the VPN with the PPN: for access 4, <code>0x31C</code> becomes <code>0x71C</code>.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 2: Page-table depth and effective access time</h4>
+      <p>A machine has 42-bit virtual addresses, 4 KB pages and 4-byte PTEs, and every page-table node is exactly one page
+      (see <a href="#multilevel">multilevel page tables</a>). A memory access takes 60 ns and a TLB lookup takes 1 ns.
+      Ignore page-walk caches and data caches: every page-table read goes to memory.</p>
+      <ol type="a">
+        <li>How large is a flat page table? How many index bits does each level of a multilevel table use, and how many levels are needed?</li>
+        <li>A process uses a single 8 MB region, aligned to a 4 MB boundary. How much memory do the page tables of the multilevel design occupy?</li>
+        <li>Fill in the memory references per access (data access included) and the
+        <a href="#tlb">effective access time</a> for tables with 1, 2, 3 and 4 levels, using $t_\text{TLB} + (1-h)\,L\,t_\text{mem} + t_\text{mem}$.</li>
+        <li>For the 3-level table, how high must the TLB hit rate be to keep the effective access time within 5% of the 61 ns you would see if every access hit in the TLB?</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>Levels $L$</th><th>References on a TLB hit</th><th>References on a TLB miss</th><th>EAT at $h = 0.99$</th><th>EAT at $h = 0.90$</th></tr>
+        <tr><td>1</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>2</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>3</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>4</td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Offset = 12 bits, so the VPN has $42 - 12 = 30$ bits. A flat table needs $2^{30}\times 4\text{ B} = 4$ GB per process. A node holds $4096/4 = 1024 = 2^{10}$ PTEs, so each level uses 10 index bits, and $\lceil 30/10 \rceil = 3$ levels are needed.</p>
+        <p><strong>(b)</strong> A leaf table maps $1024\times 4\text{ KB} = 4$ MB, so an aligned 8 MB region needs 2 leaf tables. They hang under one middle table (which covers 4 GB), which hangs under the root. Total: $1 + 1 + 2 = 4$ tables $= 4\times 4\text{ KB} = 16$ KB, against 4 GB for the flat table.</p>
+        <p><strong>(c)</strong> A hit needs one reference (the data). A miss needs $L$ table reads plus the data, so $L+1$. For the EAT, $L\,t_\text{mem} = 60L$ ns, so for $L = 3$ and $h = 0.99$: $1 + 0.01\cdot 180 + 60 = 62.8$ ns. The other cells follow the same way.</p>
+        <div class="table-wrap"><table>
+          <tr><th>Levels $L$</th><th>References on a TLB hit</th><th>References on a TLB miss</th><th>EAT at $h = 0.99$</th><th>EAT at $h = 0.90$</th></tr>
+          <tr><td>1</td><td>1</td><td>2</td><td>61.6 ns</td><td>67.0 ns</td></tr>
+          <tr><td>2</td><td>1</td><td>3</td><td>62.2 ns</td><td>73.0 ns</td></tr>
+          <tr><td>3</td><td>1</td><td>4</td><td>62.8 ns</td><td>79.0 ns</td></tr>
+          <tr><td>4</td><td>1</td><td>5</td><td>63.4 ns</td><td>85.0 ns</td></tr>
+        </table></div>
+        <p><strong>(d)</strong> The target is $1.05\times 61 = 64.05$ ns. Then $61 + (1-h)\cdot 180 \le 64.05$, so $(1-h) \le 3.05/180 = 0.01694$ and $h \ge 0.9831$, about 98.3%.</p>
+        <p>Going from 1 to 4 levels adds only 1.8 ns at $h = 0.99$ but 18 ns at $h = 0.90$, so deeper tables are affordable only because the TLB hit rate is very high. That is the trade: the extra levels remove a 4 GB flat table, and the TLB hides their cost.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>The data access happens on every reference, hit or miss, so it is the base 60 ns, not part of the $(1-h)$ term. Writing $(1-h)(L+1)\,t_\text{mem}$ and then adding another $t_\text{mem}$ counts the data access twice on a miss.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 3: TLB reach and when huge pages hurt</h4>
+      <p>A core has a 64-entry first-level data TLB and a 1,024-entry second-level TLB. Assume both can hold 4 KB or 2 MB
+      entries. A program makes uniformly random accesses over a 3 GB array. Assume the chance that an access lands on a page whose
+      translation is already cached equals the TLB's <a href="#page-size">reach</a> divided by the array size.</p>
+      <ol type="a">
+        <li>Compute the reach of each TLB with 4 KB pages and with 2 MB pages.</li>
+        <li>How many entries does the array need with each page size? Does it fit in the L2 TLB?</li>
+        <li>Estimate the L2 TLB miss rate for the random accesses with each page size.</li>
+        <li>A second program reserves 512 MB and touches one byte in every 2 MB. How much memory does it commit with 4 KB pages and with 2 MB pages? Name one more cost of huge pages.</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Reach = entries $\times$ page size.</p>
+        <div class="table-wrap"><table>
+          <tr><th>TLB</th><th class="num">4 KB pages</th><th class="num">2 MB pages</th></tr>
+          <tr><td>L1: 64 entries</td><td class="num">$64\times 4\text{ KB} = 256$ KB</td><td class="num">$64\times 2\text{ MB} = 128$ MB</td></tr>
+          <tr><td>L2: 1,024 entries</td><td class="num">$1024\times 4\text{ KB} = 4$ MB</td><td class="num">$1024\times 2\text{ MB} = 2$ GB</td></tr>
+        </table></div>
+        <p><strong>(b)</strong> With 4 KB pages: $3\text{ GB}/4\text{ KB} = 786{,}432$ entries, about 768 times the L2 TLB. With 2 MB pages: $3\text{ GB}/2\text{ MB} = 1{,}536$ entries, which is 1.5 times the L2 TLB, so it still does not fit. (With 1 GB pages the array would need only 3 entries.)</p>
+        <p><strong>(c)</strong> Hit chance = reach / array size. 4 KB pages: $4\text{ MB}/3072\text{ MB} = 0.13\%$, so the miss rate is about 99.9%. 2 MB pages: $2048/3072 = 66.7\%$, so the miss rate is about 33%. Huge pages cut the miss rate by roughly 3 times here, but they do not remove it, because the footprint is larger than the reach.</p>
+        <p><strong>(d)</strong> The program makes $512/2 = 256$ touches. With 4 KB pages it commits $256\times 4\text{ KB} = 1$ MB. With 2 MB pages every touch commits a whole page: $256\times 2\text{ MB} = 512$ MB, which is 512 times as much. A second cost is that a 2 MB page needs 2 MB of contiguous, aligned free physical memory, so a fragmented machine must compact memory first and stall.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Huge pages raise reach by 512 times, but reach is only useful if it exceeds the working set. Here 2 GB of reach against a 3 GB array still leaves a third of the accesses missing. Also check units: the entry counts in (b) are entries, not bytes.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 4: The VIPT size limit</h4>
+      <p>A <a href="#tlb-and-cache">virtually indexed, physically tagged</a> L1 data cache has 64-byte lines, 4 KB pages and
+      10 ways.</p>
+      <ol type="a">
+        <li>Show that a 40 KB version of this cache satisfies the VIPT constraint. How many index bits and block-offset bits does it use?</li>
+        <li>A designer proposes an 80 KB, 10-way version. How many index bits does it need, and how many of them come from the VPN?</li>
+        <li>Give two ways to keep the 80 KB capacity and satisfy the constraint, and the cost of each.</li>
+        <li>If the designer ignores the constraint, what can go wrong?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> The constraint is cache size / associativity $\le$ page size. $40\text{ KB}/10 = 4$ KB $\le 4$ KB, so it holds exactly. The cache has $40\text{ KB}/(10\times 64\text{ B}) = 64$ sets, so the index is $\log_2 64 = 6$ bits and the block offset is $\log_2 64 = 6$ bits. Together that is 12 bits, exactly the page offset.</p>
+        <p><strong>(b)</strong> $80\text{ KB}/10 = 8$ KB per way, which is larger than 4 KB. There are $80\text{ KB}/(10\times 64\text{ B}) = 128$ sets, so the index is 7 bits. Index plus offset is $7 + 6 = 13$ bits, one more than the 12-bit page offset, so 1 index bit (address bit 12) comes from the VPN.</p>
+        <p><strong>(c)</strong> Option 1: raise the associativity to $80/4 = 20$ ways, so each way is 4 KB again. The cost is twice the tag comparators and more energy per access. Option 2: use 8 KB pages, since $80\text{ KB}/10 = 8$ KB $\le 8$ KB. The cost is changing the page size in the operating system, with more internal fragmentation for small regions, as the chapter notes. Apple chose 16 KB pages for this reason.</p>
+        <p><strong>(d)</strong> Bit 12 can differ between two virtual addresses that map to the same physical page (a synonym), so the same physical line can be cached in two different sets. A write to one copy leaves the other stale. The hardware would need extra logic to detect and remove such duplicates.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Compare the size of one <em>way</em> with the page size, not the whole cache size. The 40 KB cache is larger than a 4 KB page and is still legal, because 10 ways each hold only 4 KB.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 5: Row hits, row conflicts and the page policy</h4>
+      <p>A DRAM part has CL = 12 ns, tRCD = 15 ns and tRP = 18 ns, and four banks that all start closed. The memory
+      controller serves these requests one at a time, in order, with no overlap (see <a href="#dram-latency">DRAM latency and the page policy</a>).
+      Under close-page, the precharge starts right after each access and finishes before the next request to that bank arrives, so it never adds latency.</p>
+      <ol type="a">
+        <li>Give the latency of a row hit, an access to a closed bank, and a row conflict.</li>
+        <li>Fill in the table for the open-page policy and for the close-page policy, and add the totals. Row 1 is done as an example.</li>
+        <li>For these timings, what row-hit rate makes open-page equal to close-page, if every access that is not a hit is a row conflict? What is the hit rate of this sequence, and does it agree with the totals?</li>
+        <li>The controller may reorder requests to the same bank and keeps the open-page policy. Group the requests for each bank by row, serve bank 0's requests and then bank 1's, and give the new total. Name one risk of this scheduling.</li>
+      </ol>
+      <div class="table-wrap"><table>
+        <tr><th>#</th><th>Request (bank, row)</th><th>Open-page: state</th><th>Open-page: latency</th><th>Close-page: latency</th></tr>
+        <tr><td>1</td><td>(0, 5)</td><td>closed</td><td>27 ns</td><td>27 ns</td></tr>
+        <tr><td>2</td><td>(0, 5)</td><td></td><td></td><td></td></tr>
+        <tr><td>3</td><td>(1, 2)</td><td></td><td></td><td></td></tr>
+        <tr><td>4</td><td>(0, 9)</td><td></td><td></td><td></td></tr>
+        <tr><td>5</td><td>(1, 2)</td><td></td><td></td><td></td></tr>
+        <tr><td>6</td><td>(0, 9)</td><td></td><td></td><td></td></tr>
+        <tr><td>7</td><td>(1, 7)</td><td></td><td></td><td></td></tr>
+        <tr><td>8</td><td>(0, 5)</td><td></td><td></td><td></td></tr>
+        <tr><td>Total</td><td></td><td></td><td></td><td></td></tr>
+      </table></div>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> Row hit = CL = 12 ns. Closed bank = tRCD + CL = 15 + 12 = 27 ns. Row conflict = tRP + tRCD + CL = 18 + 15 + 12 = 45 ns.</p>
+        <p><strong>(b)</strong> Under open-page each bank remembers its open row. Under close-page every access is a closed-bank access (27 ns).</p>
+        <div class="table-wrap"><table>
+          <tr><th>#</th><th>Request (bank, row)</th><th>Open-page: state</th><th>Open-page: latency</th><th>Close-page: latency</th></tr>
+          <tr><td>1</td><td>(0, 5)</td><td>closed</td><td>27 ns</td><td>27 ns</td></tr>
+          <tr><td>2</td><td>(0, 5)</td><td>hit (bank 0 has row 5 open)</td><td>12 ns</td><td>27 ns</td></tr>
+          <tr><td>3</td><td>(1, 2)</td><td>closed</td><td>27 ns</td><td>27 ns</td></tr>
+          <tr><td>4</td><td>(0, 9)</td><td>conflict (row 5 open)</td><td>45 ns</td><td>27 ns</td></tr>
+          <tr><td>5</td><td>(1, 2)</td><td>hit</td><td>12 ns</td><td>27 ns</td></tr>
+          <tr><td>6</td><td>(0, 9)</td><td>hit</td><td>12 ns</td><td>27 ns</td></tr>
+          <tr><td>7</td><td>(1, 7)</td><td>conflict (row 2 open)</td><td>45 ns</td><td>27 ns</td></tr>
+          <tr><td>8</td><td>(0, 5)</td><td>conflict (row 9 open)</td><td>45 ns</td><td>27 ns</td></tr>
+          <tr><td>Total</td><td></td><td>3 hits, 2 closed, 3 conflicts</td><td>225 ns</td><td>216 ns</td></tr>
+        </table></div>
+        <p>Open-page: $3\times 12 + 2\times 27 + 3\times 45 = 36 + 54 + 135 = 225$ ns. Close-page: $8\times 27 = 216$ ns.</p>
+        <p><strong>(c)</strong> Open-page averages $12h + 45(1-h) = 45 - 33h$, and close-page is 27 ns. Setting $45 - 33h = 27$ gives $h = 18/33 = 0.545$. This sequence has 3 hits in 8 accesses, $h = 0.375 < 0.545$, so close-page should win, and it does (216 ns against 225 ns).</p>
+        <p><strong>(d)</strong> Bank 0's requests become rows 5, 5, 5, 9, 9: closed, hit, hit, conflict, hit $= 27 + 12 + 12 + 45 + 12 = 108$ ns. Bank 1's become rows 2, 2, 7: closed, hit, conflict $= 27 + 12 + 45 = 84$ ns. The total is $108 + 84 = 192$ ns, which beats both 225 ns and 216 ns, because the grouping turns the sequence into 4 hits and 2 conflicts instead of 3 hits and 3 conflicts. The risk is starvation: a request to a less popular row can wait behind a long stream of row hits, which is why FR-FCFS has this drawback.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>The break-even of 50% in the chapter's examples holds only when CL, tRCD and tRP are all equal. Here tRP is larger than the others, so a conflict costs more, and open-page needs a higher hit rate (54.5%) to win.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 6: A bandwidth budget, refresh and HBM</h4>
+      <p>A 64-core server has 8 channels of DDR5-5200, each 64 bits wide (see <a href="#bandwidth">bandwidth</a>). A streaming kernel
+      needs 8 GB/s per core to run at full speed.</p>
+      <ol type="a">
+        <li>Compute the peak bandwidth of one channel and of the whole system, and the bandwidth per core if all 64 cores are active.</li>
+        <li>How many cores can run the kernel at full speed? What fraction of the chip is that?</li>
+        <li>Each chip is busy for tRFC = 410 ns every tREFI = 7.8 &micro;s. What fraction of time is lost to refresh? If the channel is unusable during a refresh, what is the usable system bandwidth?</li>
+        <li>A single HBM stack has 1,024 data wires at 8 Gb/s each. Compute its bandwidth and compare it with the 8-channel system. Why can an HBM stack have so many wires while a DIMM channel cannot?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> One channel: $8\text{ B}\times 5.2\text{ GT/s} = 41.6$ GB/s. Eight channels: $8\times 41.6 = 332.8$ GB/s. Per core: $332.8/64 = 5.2$ GB/s.</p>
+        <p><strong>(b)</strong> $332.8/8 = 41.6$, so 41 cores can run at full speed (a 42nd would need 336 GB/s, more than is available). That is $41.6/64 = 65\%$ of the chip. The rest wait on memory, and the 5.2 GB/s per core is below the kernel's 8 GB/s.</p>
+        <p><strong>(c)</strong> Refresh overhead $= 410/7800 = 5.26\%$. Usable bandwidth $\approx 332.8\times(1 - 0.0526) = 315.3$ GB/s. This is an upper bound on the loss: real controllers spread refreshes across ranks and banks so that some of the memory keeps serving requests.</p>
+        <p><strong>(d)</strong> $1024\text{ wires}\times 8\text{ Gb/s} = 8{,}192$ Gb/s $= 1{,}024$ GB/s, about 3.1 times the 8-channel DDR5 system, and equal to $1024/41.6 = 24.6$ DDR5-5200 channels. The DDR channels are limited by the number of package pins, so adding channels is expensive. An HBM stack sits next to the processor on a silicon interposer and is stacked with through-silicon vias, so the wires are short and thousands fit between the two. The price is that HBM capacity is fixed when the package is built, and it costs more per GB (see <a href="#stacking">HBM</a>).</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Mixing bits and bytes. DDR bandwidth is bus width in <em>bytes</em> (8 B) times MT/s, but the HBM wire rate is in <em>bits</em> per second per wire, so divide the total by 8: $8192\text{ Gb/s} / 8 = 1024$ GB/s, not 8,192 GB/s.</p></div>
+      </details>
+    </div>
+
+    <div class="quiz-problem">
+      <h4>Problem 7: Two DDR generations, one gets faster and one does not</h4>
+      <p>A DDR4-3200 module has timings 22-22-22 (CL-tRCD-tRP in clock cycles). A DDR5-6400 module has timings 52-52-52.
+      Treat each timing as equal to CL.</p>
+      <ol type="a">
+        <li>Compute the clock frequency and CL in nanoseconds for each, and the peak bandwidth of one 64-bit channel.</li>
+        <li>Give the row-hit, closed-bank and row-conflict latencies of each.</li>
+        <li>How long do $10^6$ dependent random reads take if each one is a row conflict? How long does it take to stream 1 GB ($10^9$ bytes) at peak bandwidth on one channel?</li>
+        <li>Which module is better for each workload, and what general trend does this show?</li>
+      </ol>
+      <details class="qa"><summary>Show the answer</summary>
+        <p><strong>(a)</strong> DDR4-3200: the clock is $3200/2 = 1.6$ GHz, so CL $= 22/1.6 = 13.75$ ns, and the bandwidth is $8\text{ B}\times 3.2 = 25.6$ GB/s. DDR5-6400: the clock is 3.2 GHz, so CL $= 52/3.2 = 16.25$ ns, and the bandwidth is $8\text{ B}\times 6.4 = 51.2$ GB/s.</p>
+        <p><strong>(b)</strong> DDR4: hit = 13.75 ns, closed $= 2\times 13.75 = 27.5$ ns, conflict $= 3\times 13.75 = 41.25$ ns. DDR5: hit = 16.25 ns, closed $= 32.5$ ns, conflict $= 48.75$ ns.</p>
+        <p><strong>(c)</strong> Dependent random reads: DDR4 takes $10^6\times 41.25\text{ ns} = 41.25$ ms and DDR5 takes $10^6\times 48.75\text{ ns} = 48.75$ ms, so DDR5 is $48.75/41.25 = 1.18$ times slower. Streaming 1 GB: DDR4 takes $1/25.6 = 39.1$ ms and DDR5 takes $1/51.2 = 19.5$ ms, so DDR5 is 2 times faster.</p>
+        <p><strong>(d)</strong> The pointer chase pays full latency on every access and cannot overlap, so it prefers DDR4. The streaming copy is limited by bandwidth, so it prefers DDR5. The trend is the one in the chapter: interface speed and bandwidth keep doubling, but the latency in nanoseconds has barely moved (here it got worse by 18%), because the cycle count grew as fast as the clock.</p>
+        <div class="box tip"><span class="box-title">Common mistake</span><p>Comparing cycle counts across generations. CL 52 looks more than twice CL 22, but it is measured in a clock that is twice as fast. Convert to nanoseconds first: $\text{CL}\times 2000/\text{MT/s}$.</p></div>
+      </details>
+    </div>
+
+    <nav class="pager" id="pager"></nav>
+</article>
+</div>
+<script src="course.js"></script>
+<script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>
