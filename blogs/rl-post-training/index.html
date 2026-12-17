@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reinforcement Learning for LLM Post-Training: PPO, GRPO, DPO and Friends</title>
+
+    <!-- MathJax Configuration -->
+    <script>
+        MathJax = {
+            tex: {
+                inlineMath: [['$', '$'], ['\\(', '\\)']],
+                displayMath: [['$$', '$$'], ['\\[', '\\]']],
+                processEscapes: true,
+                processEnvironments: true
+            },
+            options: {
+                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
+            }
+        };
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6; color: #333; background-color: #f5f5f5;
+        }
+        .container { max-width: 800px; margin: 0 auto; padding: 20px; background-color: white; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        header { margin-bottom: 2em; padding-bottom: 1em; border-bottom: 2px solid #e0e0e0; }
+        h1 { font-size: 2.3em; margin-bottom: 0.4em; color: #1a1a1a; line-height: 1.2; }
+        h2 { font-size: 1.9em; margin-top: 1.6em; margin-bottom: 0.5em; color: #2a2a2a; border-bottom: 1px solid #e0e0e0; padding-bottom: 0.3em; }
+        h3 { font-size: 1.4em; margin-top: 1.3em; margin-bottom: 0.5em; color: #3a3a3a; }
+        p { margin-bottom: 1em; text-align: justify; }
+        ul, ol { margin-left: 2em; margin-bottom: 1em; }
+        li { margin-bottom: 0.5em; }
+        img { max-width: 100%; height: auto; display: block; margin: 1.5em auto; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .figure-caption { text-align: center; font-style: italic; color: #666; margin-top: 0.5em; margin-bottom: 1.5em; font-size: 0.9em; }
+        .equation { margin: 1.5em 0; padding: 1em; background-color: #f9f9f9; border-left: 3px solid #4CAF50; overflow-x: auto; }
+        code { background-color: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', monospace; font-size: 0.92em; }
+        pre { background-color: #f4f4f4; padding: 1em; border-radius: 4px; overflow-x: auto; margin-bottom: 1em; line-height: 1.5; }
+        pre code { background-color: transparent; padding: 0; font-size: 0.78em; }
+        strong { color: #1a1a1a; font-weight: 600; }
+        a { color: #0066cc; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .subtitle { font-size: 1.2em; color: #666; margin-bottom: 0.6em; }
+        .byline { font-size: 0.9em; color: #777; }
+        .table-wrap { overflow-x: auto; margin: 1.2em 0; }
+        table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+        th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; vertical-align: top; }
+        th { background: #f4f4f4; font-weight: 600; }
+        td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+        .note { margin: 1.3em 0; padding: 0.9em 1.1em; background: #fdf7ec; border-left: 4px solid #c08a2c; border-radius: 3px; }
+        .note p { text-align: left; }
+        .note > :last-child { margin-bottom: 0; }
+        .note-title { font-weight: 600; display: block; margin-bottom: 0.3em; }
+        .toc { background: #f9f9f9; border: 1px solid #e5e5e5; border-radius: 4px; padding: 0.9em 1.3em; margin-bottom: 1.5em; font-size: 0.95em; }
+        .toc ul { list-style: none; margin: 0.3em 0 0 0; columns: 2; column-gap: 2em; }
+        .toc li { margin-bottom: 0.2em; break-inside: avoid; }
+        .references { margin-top: 2em; font-size: 0.9em; }
+        .references ol { margin-left: 1.5em; }
+        .references li { margin-bottom: 0.35em; }
+        @media (max-width: 640px) { .toc ul { columns: 1; } h1 { font-size: 1.8em; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Reinforcement Learning for LLM Post-Training</h1>
+            <p class="subtitle">PPO, GRPO, DPO and the algorithms built around them</p>
+            <p class="byline">December 2026. The papers behind each method are linked at the end.</p>
+        </header>
+
+        <article>
+            <div class="toc">
+                <strong>Contents</strong>
+                <ul>
+                    <li><a href="#intro">Introduction</a></li>
+                    <li><a href="#setup">1. Setting up the problem</a></li>
+                    <li><a href="#rewards">2. Where the reward comes from</a></li>
+                    <li><a href="#policy-gradient">3. Policy gradient in plain terms</a></li>
+                    <li><a href="#ppo">4. PPO and the classic RLHF recipe</a></li>
+                    <li><a href="#critic-free">5. Dropping the critic</a></li>
+                    <li><a href="#scale">6. Making group methods work at scale</a></li>
+                    <li><a href="#dpo">7. Direct preference optimization</a></li>
+                    <li><a href="#unified">8. One view of everything</a></li>
+                    <li><a href="#choosing">9. Choosing an algorithm</a></li>
+                    <li><a href="#questions">10. Questions that come up</a></li>
+                    <li><a href="#monitoring">11. What to watch during training</a></li>
+                    <li><a href="#code">12. Implementing it in PyTorch</a></li>
+                    <li><a href="#closing">Closing thoughts</a></li>
+                    <li><a href="#references">References</a></li>
+                </ul>
+            </div>
+
+            <h2 id="intro">Introduction</h2>
+
+            <p>Pretraining teaches a language model to continue text. It does not teach the model to follow instructions, to decline a harmful request, or to work through a competition math problem and check the answer. Post-training closes that gap, and reinforcement learning (RL) is the stage that has produced the largest gains on hard reasoning tasks. DeepSeek-R1-Zero started from a base model, trained with nothing but correctness rewards on math, code and logic problems, and moved its AIME 2024 pass@1 score from 15.6% to 77.9% [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>].</p>
+
+            <p>Supervised fine-tuning (SFT) already teaches a model by example, so what does RL add? Three things. Judging is often easier than writing: ranking two answers, or running a unit test, costs less than producing the ideal answer. The model also learns from its own samples, mistakes included, while SFT only ever sees text that someone else wrote. And the reward can be anything you can measure, so the model can find solutions that no demonstrator wrote down.</p>
+
+            <p>The algorithms fall into three families. Actor-critic methods, with PPO as the standard, train a second network to estimate how good each partial response is. Critic-free policy gradient methods (REINFORCE variants, RLOO, GRPO and its descendants) replace that network with statistics from several samples of the same prompt. Direct preference methods (DPO and its relatives) skip sampling and fit the policy to stored preference pairs. Figure 1 shows how they connect to the data. Each family exists because the one before it was too expensive, too unstable or too restrictive in some specific way, and the sections below follow that chain.</p>
+
+            <img src="images/pipeline.svg" alt="Figure 1: Post-training pipeline and where each algorithm family sits">
+            <p class="figure-caption">Figure 1: The post-training pipeline. Feedback comes either from preference pairs (optionally distilled into a reward model) or from a verifier. Direct methods learn from stored pairs. Online RL samples from the current policy and scores the samples.</p>
+
+            <h2 id="setup">1. Setting up the problem</h2>
+
+            <p>A language model writes a response one token at a time. Write $x$ for the prompt, $y=(y_1,\dots,y_T)$ for the response, and $\pi_\theta(y_t\mid x,y_{\lt t})$ for the probability that the model with parameters $\theta$ gives to the next token. The probability of a whole response is the product of its token probabilities:</p>
+
+            <div class="equation">
+                $$\pi_\theta(y\mid x)=\prod_{t=1}^{T}\pi_\theta(y_t\mid x,y_{\lt t}).$$
+            </div>
+
+            <p>Many of the papers cited here write $o$ for the output and $q$ for the question. This article uses $y$ and $x$ throughout.</p>
+
+            <p>In RL vocabulary the model is the <em>policy</em>. The state at step $t$ is the prompt plus the tokens generated so far, the action is the next token, and the transition is deterministic: the new state is the old state with one token appended. A reward arrives after the last token, as one number $r(x,y)$ for the whole response. ReMax points to three properties that set LLM tuning apart from games and robotics: simulation is fast (a response takes seconds to generate), transitions are deterministic, and the reward is attached to the whole trajectory [<a href="https://arxiv.org/abs/2310.10505" title="Reference 4">4</a>]. Much of the design space below follows from them.</p>
+
+            <p>The goal is to raise the expected reward without letting the model wander far from where it started:</p>
+
+            <div class="equation">
+                $$\max_\theta\ \ \mathbb{E}_{x\sim\mathcal D,\ y\sim\pi_\theta(\cdot\mid x)}\big[r(x,y)\big]\;-\;\beta\,\mathrm{KL}\big(\pi_\theta(\cdot\mid x)\,\big\|\,\pi_{\rm ref}(\cdot\mid x)\big).$$
+            </div>
+
+            <p>Here $\pi_{\rm ref}$ is a frozen copy of the starting model, usually the SFT model, and $\beta$ sets how far the policy may drift. With a learned reward model the penalty keeps the policy in the region where that model is accurate and preserves diversity in the outputs [<a href="https://arxiv.org/abs/2009.01325" title="Reference 3">3</a>]. With a verifiable reward, some recent recipes set $\beta=0$, arguing that a long-reasoning model is supposed to move far from its starting point [<a href="https://arxiv.org/abs/2503.14476" title="Reference 13">13</a>, <a href="https://arxiv.org/abs/2503.20783" title="Reference 14">14</a>].</p>
+
+            <p>One identity gets used repeatedly. Because $\log\pi(y\mid x)$ is a sum over tokens, the sequence-level log-ratio splits into token terms:</p>
+
+            <div class="equation">
+                $$\log\frac{\pi_\theta(y\mid x)}{\pi_{\rm ref}(y\mid x)}=\sum_{t=1}^{T}\log\frac{\pi_\theta(y_t\mid x,y_{\lt t})}{\pi_{\rm ref}(y_t\mid x,y_{\lt t})}.$$
+            </div>
+
+            <p>A KL penalty can therefore be charged one token at a time and still add up to the sequence-level quantity. PPO does exactly that (Section 4). GRPO moves the penalty into the loss instead (Section 5).</p>
+
+            <h2 id="rewards">2. Where the reward comes from</h2>
+
+            <h3>Learned reward models</h3>
+
+            <p>Learning a reward from human comparisons goes back to Christiano et al. [<a href="https://arxiv.org/abs/1706.03741" title="Reference 1">1</a>]. A reward model (RM) is a language model with its output layer replaced. InstructGPT builds it from the SFT model by removing the final unembedding layer and adding a linear layer that outputs one number [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>]. Figure 2 shows the setup. The RM starts from the same checkpoint as the policy, but it is a separate network with its own weights, trained on a different objective.</p>
+
+            <p>The training data are rankings. Labelers see $K=4$ to $9$ responses to the same prompt and order them, which yields $\binom{K}{2}$ comparisons per prompt. The Bradley-Terry model says that the probability that $y_w$ beats $y_l$ is a sigmoid of the reward difference, and the RM is trained to maximize the likelihood of the labels:</p>
+
+            <div class="equation">
+                $$\mathcal L_{\rm RM}(\phi)=-\,\mathbb{E}_{(x,y_w,y_l)}\Big[\log\sigma\big(r_\phi(x,y_w)-r_\phi(x,y_l)\big)\Big].$$
+            </div>
+
+            <img src="images/reward-model.svg" alt="Figure 2: Reward model with a scalar head trained on preference pairs">
+            <p class="figure-caption">Figure 2: A reward model scores a (prompt, response) pair with one number. Training pushes the chosen response's score above the rejected one's. With scores 1.2 and 0.3, the loss is $-\log\sigma(0.9)=0.341$.</p>
+
+            <p>Two practical details from InstructGPT are worth knowing. All $\binom{K}{2}$ pairs from one prompt went into a single batch element, because treating them as independent shuffled examples made the RM overfit after one pass: each response then showed up in $K-1$ separate updates. And the RM had 6B parameters for policies of every size, since a 175B RM trained unstably and was less suitable as the starting point for the value function [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>]. The loss depends only on differences, so adding a constant to every score changes nothing. InstructGPT shifts the scores so that labeler demonstrations average zero before RL starts [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>].</p>
+
+            <p>An outcome reward model scores the finished response. A process reward model scores each reasoning step. Process scores give denser credit, but DeepSeek reported three obstacles when they tried them: steps are hard to define in general reasoning, judging each step is hard to automate, and a model-based PRM invites reward hacking and needs retraining as the policy changes [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>]. For open-ended answers some systems use a generative reward model, an LLM that writes a verdict. MiniMax found that theirs favored longer responses regardless of quality, so they monitored length during RL and recalibrated the judge when it drifted [<a href="https://arxiv.org/abs/2506.13585" title="Reference 15">15</a>].</p>
+
+            <h3>Verifiable rewards</h3>
+
+            <p>When a program can check the answer, the reward model can be skipped. Tülu 3 named this Reinforcement Learning with Verifiable Rewards (RLVR). The policy gets a reward $\alpha$ when the completion is verifiably correct and $0$ otherwise, and the usual KL-regularized objective applies [<a href="https://arxiv.org/abs/2411.15124" title="Reference 10">10</a>]:</p>
+
+            <div class="equation">
+                $$v(x,y)=\begin{cases}\alpha & \text{if the answer is correct}\\ 0 & \text{otherwise}\end{cases}\qquad\qquad \max_\theta\ \mathbb{E}\big[\,v(x,y)-\beta\,\mathrm{KL}(\pi_\theta\,\|\,\pi_{\rm ref})\big].$$
+            </div>
+
+            <p>Tülu 3 used $\alpha=10$ and about 30,000 prompts with checkers: GSM8K and MATH answers compared by exact match, plus instruction-following prompts whose constraints (a length limit, a required format) a function can verify. DeepSeek-R1-Zero used two rule-based rewards with equal weight. The accuracy reward checks that the final answer, given in a required format such as a box, matches the reference, or that code passes test cases. The format reward checks that reasoning sits inside designated tags. DeepSeek avoided neural reward models for reasoning altogether because of reward hacking [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>].</p>
+
+            <p>The limit is coverage. Math with a single final answer, code with tests, and puzzles with known solutions are checkable. DeepSeek left mathematical proofs out of its RL data because correctness is hard to determine automatically [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>].</p>
+
+            <h3>Reward hacking and the KL anchor</h3>
+
+            <p>Every learned reward is a proxy. RL searches for responses that the proxy scores highly, and it finds quirks: longer text, flattery, a confident tone. The KL term is the first line of defense. Limiting how long you optimize against the proxy is a second: DeepSeek-R1 used its helpfulness reward model only for the last 400 of 1,700 steps in its second RL stage, because longer training on that signal led to reward hacking [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>]. The third line is a better signal, which is a large part of why verifiable rewards took over for reasoning.</p>
+
+            <h2 id="policy-gradient">3. Policy gradient in plain terms</h2>
+
+            <p>We want to climb $J(\theta)=\mathbb{E}_{y\sim\pi_\theta}[r(x,y)]$ by gradient ascent, but $y$ is a discrete sample, so we cannot differentiate through the sampling. The log-derivative trick, $\nabla_\theta\pi=\pi\,\nabla_\theta\log\pi$, moves the gradient inside the expectation:</p>
+
+            <div class="equation">
+                $$\nabla_\theta J(\theta)=\mathbb{E}_{y\sim\pi_\theta}\Big[\,r(x,y)\,\nabla_\theta\log\pi_\theta(y\mid x)\Big]=\mathbb{E}\Big[\,r(x,y)\sum_{t=1}^{T}\nabla_\theta\log\pi_\theta(y_t\mid x,y_{\lt t})\Big].$$
+            </div>
+
+            <p>Read it as a recipe. Sample responses, score them, and nudge up the log-probability of every token in a response in proportion to its score. Good responses become likelier and bad ones less likely. This is REINFORCE [<a href="https://doi.org/10.1007/BF00992696" title="Reference 7">7</a>].</p>
+
+            <p>The estimator is unbiased and extremely noisy. If every reward is positive, every sampled response gets pushed up, and only the relative sizes of the pushes carry information. Subtracting a baseline $b(x)$ that does not depend on the sampled response fixes this and leaves the expected gradient unchanged:</p>
+
+            <div class="equation">
+                $$\nabla_\theta J(\theta)=\mathbb{E}\Big[\,\big(r(x,y)-b(x)\big)\,\nabla_\theta\log\pi_\theta(y\mid x)\Big].$$
+            </div>
+
+            <p>The quantity $A=r-b$ is the <em>advantage</em>: how much better this response did than expected. Positive advantage raises the response's probability, negative lowers it. Almost every algorithm in this article is a different answer to two questions: <strong>where does the baseline come from</strong>, and <strong>how do you stop one update from moving the policy too far</strong>.</p>
+
+            <p>The table below lists the baseline each method uses, in the order the methods appear in this article.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Method</th><th>Baseline $b(x)$ or per-token value</th><th>Extra model?</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>PPO</td><td>learned value $V_\phi(x,y_{\lt t})$ for every prefix</td><td>critic, same size as the policy</td></tr>
+                        <tr><td>ReMax</td><td>reward of the greedy response [<a href="https://arxiv.org/abs/2310.10505" title="Reference 4">4</a>]</td><td>none, one extra decode</td></tr>
+                        <tr><td>RLOO</td><td>mean reward of the other $G-1$ samples [<a href="https://arxiv.org/abs/2402.14740" title="Reference 8">8</a>]</td><td>none</td></tr>
+                        <tr><td>GRPO</td><td>mean reward of the group, divided by the group's std [<a href="https://arxiv.org/abs/2402.03300" title="Reference 9">9</a>]</td><td>none</td></tr>
+                        <tr><td>Dr. GRPO, DAPO, CISPO</td><td>group mean, with changes to the std and the loss averaging</td><td>none</td></tr>
+                        <tr><td>REINFORCE++</td><td>no per-prompt baseline, advantages normalized across the whole batch [<a href="https://arxiv.org/abs/2501.03262" title="Reference 17">17</a>]</td><td>none</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 1: Where each method gets its baseline.</p>
+
+            <h3>Off-policy samples and the importance ratio</h3>
+
+            <p>Generating samples is the slow part of LLM RL, so you want to reuse a batch for several gradient steps. After the first step the policy has changed, and the samples came from the old policy $\pi_{\rm old}$. The importance ratio corrects for the mismatch:</p>
+
+            <div class="equation">
+                $$\rho_t(\theta)=\frac{\pi_\theta(y_t\mid x,y_{\lt t})}{\pi_{\rm old}(y_t\mid x,y_{\lt t})},\qquad \nabla_\theta\ \mathbb{E}_{\pi_{\rm old}}\big[\rho_t\,A\big]\Big|_{\theta=\theta_{\rm old}}=\mathbb{E}\big[A\,\nabla_\theta\log\pi_\theta\big].$$
+            </div>
+
+            <p>At the moment the batch is sampled, $\rho_t=1$ and the gradient equals the policy gradient. As $\theta$ drifts, the ratio moves away from 1, and the surrogate $\rho_t A$ becomes a worse approximation. Everything that follows from PPO onward is about controlling how far the ratio is allowed to go.</p>
+
+            <h2 id="ppo">4. PPO and the classic RLHF recipe</h2>
+
+            <h3>The clipped surrogate</h3>
+
+            <p>Proximal Policy Optimization (PPO) [<a href="https://arxiv.org/abs/1707.06347" title="Reference 5">5</a>] keeps the ratio near 1 by clipping it inside the objective:</p>
+
+            <div class="equation">
+                $$\mathcal J_{\rm PPO}(\theta)=\mathbb{E}\Big[\frac1T\sum_{t=1}^{T}\min\Big(\rho_t A_t,\ \mathrm{clip}\big(\rho_t,\,1-\epsilon,\,1+\epsilon\big)A_t\Big)\Big],\qquad \epsilon\approx 0.2.$$
+            </div>
+
+            <p>The $\min$ makes the objective pessimistic. When $A_t\gt 0$ the token helped, and the objective rises with $\rho_t$ only until $\rho_t=1+\epsilon$. After that the gradient is zero, so there is no incentive to push the probability up further. When $A_t\lt 0$ the objective rewards shrinking $\rho_t$ until $1-\epsilon$. The $\min$ also keeps one asymmetric case alive: if the ratio has already moved in the <em>wrong</em> direction (a token with negative advantage whose ratio rose above $1+\epsilon$), the unclipped term is the smaller one, so the gradient stays and pulls it back. Figure 3 plots both halves.</p>
+
+            <img src="images/ppo-clip.svg" alt="Figure 3: PPO clipped objective for positive and negative advantages">
+            <p class="figure-caption">Figure 3: The PPO objective for one token, with $\epsilon=0.2$. Left: for a token with positive advantage the objective is flat above $\rho=1.2$. Right: for negative advantage it is flat below $\rho=0.8$ and keeps a gradient above 1.2, which undoes an overshoot.</p>
+
+            <p>The clip does not guarantee a small step. It only removes the incentive to take a big one. Several epochs over the same batch can still push the ratio outside the band through other tokens' gradients, which is why implementations also watch the fraction of clipped tokens and the approximate KL between old and new policy (Section 11).</p>
+
+            <h3>The four models</h3>
+
+            <p>A PPO-based RLHF run keeps four networks in memory. Figure 4 shows how they interact in one step.</p>
+
+            <ul>
+                <li><strong>Policy $\pi_\theta$</strong> (trained). Generates responses and is the thing we want.</li>
+                <li><strong>Reference $\pi_{\rm ref}$</strong> (frozen). The starting checkpoint, used only to compute the per-token KL penalty.</li>
+                <li><strong>Reward model</strong> (frozen). Scores the finished response with one number.</li>
+                <li><strong>Critic $V_\phi$</strong> (trained). Predicts the expected future reward from each prefix. It is usually initialized from the reward model or the policy and is as large as the policy [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>].</li>
+            </ul>
+
+            <img src="images/ppo-step.svg" alt="Figure 4: One PPO step with policy, reference, reward model and critic">
+            <p class="figure-caption">Figure 4: One PPO step. The policy samples a response. The reward model scores it once, the reference model supplies a per-token KL penalty, and the critic supplies a value for every prefix. These three outputs combine into per-token rewards, then advantages, then the update.</p>
+
+            <h3>Per-token reward and the KL penalty</h3>
+
+            <p>The reward model gives one number for the whole response, but PPO wants a reward at every step. The standard trick is to charge the KL penalty token by token and add the reward model's score on the last token only [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>, <a href="https://arxiv.org/abs/2009.01325" title="Reference 3">3</a>]:</p>
+
+            <div class="equation">
+                $$r_t=-\beta\,\log\frac{\pi_\theta(y_t\mid x,y_{\lt t})}{\pi_{\rm ref}(y_t\mid x,y_{\lt t})}\;+\;\mathbf 1[t=T]\;R(x,y).$$
+            </div>
+
+            <p>By the identity from Section 1, the sum of these token penalties is exactly the sequence-level log-ratio, so the objective from Section 1 is recovered. Note the sign: tokens where the policy has become <em>more</em> likely than the reference (positive log-ratio) pay a cost.</p>
+
+            <h3>The critic and generalized advantage estimation</h3>
+
+            <p>The critic is trained to regress the discounted return, $\mathcal L_V=\tfrac12\big(V_\phi(s_t)-\hat G_t\big)^2$, with $\hat G_t=\sum_{k\ge t}\gamma^{k-t}r_k$. In RLHF, $\gamma=1$ is common, because a response is short and every token matters for the final answer. The advantage compares what actually happened with what the critic expected. One-step temporal-difference error:</p>
+
+            <div class="equation">
+                $$\delta_t=r_t+\gamma V_\phi(s_{t+1})-V_\phi(s_t),\qquad A_t^{\rm GAE}=\sum_{l\ge 0}(\gamma\lambda)^l\,\delta_{t+l}.$$
+            </div>
+
+            <p>Generalized advantage estimation (GAE) [<a href="https://arxiv.org/abs/1506.02438" title="Reference 6">6</a>] blends $n$-step estimates with a weight $\lambda$. At $\lambda=0$ the advantage is the single TD error: low variance, but biased by whatever error the critic has. At $\lambda=1$ it equals the Monte Carlo return minus the critic: unbiased, but noisy. Values around 0.95 are typical. The value after the last token is defined as 0.</p>
+
+            <p><strong>Worked example: five tokens.</strong> Take $\beta=0.1$, $\gamma=1$, $\lambda=0.95$ and a reward-model score $R=1.5$. The critic's values and the log-ratios against the reference are given; every other column follows from the formulas above. The value after the last token is 0.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>$t$</th><th class="num">$\log\frac{\pi_\theta}{\pi_{\rm ref}}$</th><th class="num">$r_t$</th><th class="num">$V(s_t)$</th><th class="num">$V(s_{t+1})$</th><th class="num">$\delta_t$</th><th class="num">$A_t$ at $\lambda=0.95$</th><th class="num">$A_t$ at $\lambda=1$</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td class="num">0.2</td><td class="num">$-0.02$</td><td class="num">1.40</td><td class="num">1.35</td><td class="num">$-0.07$</td><td class="num">$-0.054$</td><td class="num">$-0.03$</td></tr>
+                        <tr><td>2</td><td class="num">0.5</td><td class="num">$-0.05$</td><td class="num">1.35</td><td class="num">1.40</td><td class="num">0.00</td><td class="num">0.017</td><td class="num">0.04</td></tr>
+                        <tr><td>3</td><td class="num">$-0.1$</td><td class="num">0.01</td><td class="num">1.40</td><td class="num">1.25</td><td class="num">$-0.14$</td><td class="num">0.018</td><td class="num">0.04</td></tr>
+                        <tr><td>4</td><td class="num">0.4</td><td class="num">$-0.04$</td><td class="num">1.25</td><td class="num">1.20</td><td class="num">$-0.09$</td><td class="num">0.167</td><td class="num">0.18</td></tr>
+                        <tr><td>5</td><td class="num">0.3</td><td class="num">1.47</td><td class="num">1.20</td><td class="num">0</td><td class="num">0.27</td><td class="num">0.270</td><td class="num">0.27</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 2: GAE on a five-token response. $r_t=-\beta\log(\pi_\theta/\pi_{\rm ref})$, plus $R=1.5$ on the last token. $\delta_t=r_t+V(s_{t+1})-V(s_t)$. The $\lambda=1$ column equals the return minus the critic.</p>
+
+            <p>The last token gets 0.27 either way, since it is the only one that saw the reward directly. With $\lambda=0.95$ the earlier tokens receive a discounted share of that later surprise (token 4 gets 0.167), and with $\lambda=1$ they receive the whole return minus the critic's guess.</p>
+
+            <p>The critic's job is credit assignment: it tells the policy which tokens in a long response were responsible for the final score. That is also its cost. It is a second model as large as the policy, it needs its own optimizer state, and it has to be accurate. A critic trained on short, early-run samples can hand out confident but wrong advantages when responses grow long, which is a recurring complaint in long-chain-of-thought training.</p>
+
+            <h3>The full loss and some practical details</h3>
+
+            <p>The total loss per update adds the value loss and often an entropy bonus:</p>
+
+            <div class="equation">
+                $$\mathcal L=-\mathcal J_{\rm PPO}(\theta)+c_v\,\mathcal L_V(\phi)-c_e\,\mathcal H\big[\pi_\theta\big].$$
+            </div>
+
+            <p>InstructGPT also mixed in gradients from the pretraining distribution (called PPO-ptx) with a coefficient $\gamma_{\rm ptx}$, to reduce regressions on public NLP benchmarks that the RLHF stage caused [<a href="https://arxiv.org/abs/2203.02155" title="Reference 2">2</a>]. A typical step collects a large batch of responses, computes advantages once, and then runs a few epochs of minibatch updates. Advantages are usually whitened over the batch (zero mean, unit variance) before use.</p>
+
+            <h2 id="critic-free">5. Dropping the critic</h2>
+
+            <p>If the reward only arrives at the end, the critic's main output is a guess of the expected final reward. You can get a baseline for that without a network by sampling the same prompt several times and comparing the samples with each other. That one idea produced a cluster of methods.</p>
+
+            <h3>REINFORCE with a better baseline: ReMax and RLOO</h3>
+
+            <p>ReMax [<a href="https://arxiv.org/abs/2310.10505" title="Reference 4">4</a>] uses the reward of the greedy response, the one the model would give with temperature zero, as the baseline for each sampled response: $A=r(x,y)-r(x,\bar y)$. It costs one extra generation per prompt and no extra model. The result is lower variance than plain REINFORCE, and the authors report about 46% less GPU memory than PPO on their setup, along with faster training [<a href="https://arxiv.org/abs/2310.10505" title="Reference 4">4</a>].</p>
+
+            <p>RLOO (REINFORCE Leave-One-Out) [<a href="https://arxiv.org/abs/2402.14740" title="Reference 8">8</a>] samples $G$ responses per prompt and uses the average of the <em>other</em> $G-1$ rewards as the baseline for each:</p>
+
+            <div class="equation">
+                $$A_i=r_i-\frac{1}{G-1}\sum_{j\ne i}r_j.$$
+            </div>
+
+            <p>Leaving $i$ out matters. The baseline for response $i$ must not depend on response $i$, or the estimator becomes biased. Ahmadian et al. argued that PPO's machinery (critic, clipping) is more than RLHF needs, because pretrained policies start in a well-behaved region, and showed that this simple estimator matched or beat PPO and DPO in their experiments [<a href="https://arxiv.org/abs/2402.14740" title="Reference 8">8</a>]. They treat the whole completion as one action and apply the reward at the sequence level.</p>
+
+            <h3>GRPO</h3>
+
+            <p>Group Relative Policy Optimization (GRPO) was introduced in DeepSeekMath [<a href="https://arxiv.org/abs/2402.03300" title="Reference 9">9</a>] and became the default algorithm for reasoning RL after DeepSeek-R1 [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>]. For each prompt, sample a group of $G$ responses, score each, and normalize within the group:</p>
+
+            <div class="equation">
+                $$\hat A_i=\frac{r_i-\operatorname{mean}(r_1,\dots,r_G)}{\operatorname{std}(r_1,\dots,r_G)}.$$
+            </div>
+
+            <p>Every token of response $i$ shares the same advantage $\hat A_i$. There is no critic and no per-token credit assignment. Figure 5 contrasts the two designs. The loss is the PPO clipped surrogate with a sample-level average and a KL term:</p>
+
+            <div class="equation">
+                $$\mathcal J_{\rm GRPO}(\theta)=\mathbb{E}\Bigg[\frac1G\sum_{i=1}^{G}\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\Big(\min\big(\rho_{i,t}\hat A_i,\ \mathrm{clip}(\rho_{i,t},1-\epsilon,1+\epsilon)\hat A_i\big)\;-\;\beta\,\mathbb{D}_{\rm KL}\Big)\Bigg].$$
+            </div>
+
+            <p>GRPO does not charge the KL penalty inside the reward as PPO does. It adds the penalty to the loss, using the unbiased, always-nonnegative estimator</p>
+
+            <div class="equation">
+                $$\mathbb{D}_{\rm KL}=\frac{\pi_{\rm ref}(y_{i,t}\mid\cdot)}{\pi_\theta(y_{i,t}\mid\cdot)}-\log\frac{\pi_{\rm ref}(y_{i,t}\mid\cdot)}{\pi_\theta(y_{i,t}\mid\cdot)}-1,$$
+            </div>
+
+            <p>evaluated on the sampled token only. DeepSeekMath used $G=64$, a small KL coefficient $\beta=0.04$ and a learning rate of $10^{-6}$ [<a href="https://arxiv.org/abs/2402.03300" title="Reference 9">9</a>].</p>
+
+            <img src="images/grpo-group.svg" alt="Figure 5: PPO uses a critic as baseline, GRPO uses the group of samples">
+            <p class="figure-caption">Figure 5: Left, PPO needs a critic to turn the single reward into per-token advantages. Right, GRPO samples a group, scores each member, and uses the group's own mean and standard deviation. Here 3 of 8 responses are correct, so each correct one gets $+1.29$ and each wrong one $-0.77$.</p>
+
+            <p><strong>Worked example: eight samples, three correct.</strong> The group's rewards are $1,0,0,1,0,1,0,0$, so the mean is $0.375$ and the population standard deviation is $0.484$ (the unbiased one is $0.518$). Table 3 gives the advantage each method assigns to a correct and to a wrong response.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Response</th><th class="num">Reward</th><th class="num">GRPO ($\div0.484$)</th><th class="num">GRPO ($\div0.518$)</th><th class="num">Dr. GRPO</th><th class="num">RLOO</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>correct (3 of them)</td><td class="num">1</td><td class="num">$+1.291$</td><td class="num">$+1.208$</td><td class="num">$+0.625$</td><td class="num">$+0.714$</td></tr>
+                        <tr><td>wrong (5 of them)</td><td class="num">0</td><td class="num">$-0.775$</td><td class="num">$-0.725$</td><td class="num">$-0.375$</td><td class="num">$-0.429$</td></tr>
+                        <tr><td>sum over the group</td><td class="num">3</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 3: Advantages for the group in Figure 5. RLOO equals $\tfrac{G}{G-1}(r_i-\bar r)$, which is Dr. GRPO's value scaled by $8/7$. Libraries differ on population versus unbiased standard deviation, so check which one yours uses.</p>
+
+            <p>Two things about GRPO are worth understanding before reading the follow-up papers. First, the group is both the baseline and the only source of credit assignment, so a prompt where all $G$ answers are right (or all wrong) gives zero advantage and zero gradient. Second, the standard deviation in the denominator rescales each prompt, which changes how hard and easy prompts are weighted.</p>
+
+            <h3>What goes wrong in GRPO, and the fixes</h3>
+
+            <p>Liu et al. studied R1-Zero-style training and pointed out two biases in the GRPO formula [<a href="https://arxiv.org/abs/2503.20783" title="Reference 14">14</a>].</p>
+
+            <ul>
+                <li><strong>Length bias from $1/|y_i|$.</strong> Dividing each response's loss by its own length means each token of a long response gets a smaller share. If the advantage is negative, a long wrong answer is penalized less per token than a short wrong answer. The model learns that rambling is a cheap way to be wrong, and response lengths grow, especially for incorrect answers.</li>
+                <li><strong>Difficulty bias from $1/\operatorname{std}$.</strong> With binary rewards, a prompt with one success in eight has a small std, so the lone success is amplified (advantage $+2.65$ and each failure only $-0.38$). A prompt with seven successes gets the mirror image. Prompts with extreme pass rates get larger weights than prompts that are half solved.</li>
+            </ul>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Correct out of 8</th><th class="num">GRPO: correct</th><th class="num">GRPO: wrong</th><th class="num">Dr. GRPO: correct</th><th class="num">Dr. GRPO: wrong</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td class="num">$+2.646$</td><td class="num">$-0.378$</td><td class="num">$+0.875$</td><td class="num">$-0.125$</td></tr>
+                        <tr><td>4</td><td class="num">$+1.000$</td><td class="num">$-1.000$</td><td class="num">$+0.500$</td><td class="num">$-0.500$</td></tr>
+                        <tr><td>7</td><td class="num">$+0.378$</td><td class="num">$-2.646$</td><td class="num">$+0.125$</td><td class="num">$-0.875$</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 4: Advantage per response for different pass rates. Dividing by the standard deviation inflates the extreme cases.</p>
+
+            <p>Dr. GRPO ("GRPO Done Right") removes both: it drops the std from the advantage and replaces $1/|y_i|$ with a constant, for example the maximum generation length $L_{\max}$ [<a href="https://arxiv.org/abs/2503.20783" title="Reference 14">14</a>]. Table 5 lists the per-token weights from the same three loss-averaging choices that show up across this literature, and Figure 6 plots them for a short and a long response.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Loss averaging</th><th>Per-token weight</th><th>Used by</th><th>Effect</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Sample-level</td><td>$\dfrac{1}{G\,|y_i|}$</td><td>GRPO</td><td>Each response counts equally. Tokens in long responses count less.</td></tr>
+                        <tr><td>Constant</td><td>$\dfrac{1}{G\,L_{\max}}$</td><td>Dr. GRPO</td><td>Every token counts equally, no length coupling.</td></tr>
+                        <tr><td>Token-level</td><td>$\dfrac{1}{\sum_j |y_j|}$</td><td>DAPO</td><td>Every token in the batch counts equally. Long responses get more total influence.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 5: Three ways to average a policy loss over tokens.</p>
+
+            <img src="images/loss-aggregation.svg" alt="Figure 6: Per-token gradient weight under three loss-averaging rules">
+            <p class="figure-caption">Figure 6: Take two responses of 200 and 2,000 tokens, $G=2$, $L_{\max}=2048$. Under GRPO, each token of the short response is weighted 10 times more than each token of the long one (2.50 against 0.25, in units of $10^{-3}$). Dr. GRPO gives both 0.24. DAPO's token-level average gives both 0.45.</p>
+
+            <p>The choice matters most for reasoning models, whose response lengths vary by an order of magnitude within one batch. The following snippet implements all three. I checked it on a small batch: the per-token weights match the formulas in Table 5, a token with $A\gt 0$ and ratio above $1+\epsilon_{\rm high}$ gets exactly zero gradient, and a token with $A\lt 0$ and the same ratio keeps its gradient.</p>
+
+<pre><code>def policy_loss(logp, old_logp, adv, mask, eps_low=0.2, eps_high=0.2,
+                norm="sample", max_len=2048):
+    """logp, old_logp, mask: [G, T]; adv: [G] (one advantage per response)."""
+    ratio = (logp - old_logp).exp()
+    a = adv[:, None]
+    obj = torch.minimum(ratio * a,
+                        ratio.clamp(1 - eps_low, 1 + eps_high) * a) * mask
+    if norm == "sample":   # GRPO
+        return -(obj.sum(1) / mask.sum(1)).mean()
+    if norm == "token":    # DAPO
+        return -obj.sum() / mask.sum()
+    if norm == "const":    # Dr. GRPO
+        return -(obj.sum(1) / max_len).mean()</code></pre>
+
+            <h3>REINFORCE++</h3>
+
+            <p>REINFORCE++ [<a href="https://arxiv.org/abs/2501.03262" title="Reference 17">17</a>] keeps the PPO-style clipped loss and the per-token KL penalty in the reward, but removes the critic and uses no per-prompt baseline. Instead it normalizes advantages across the whole batch. The authors argue that per-prompt normalization (GRPO) can overfit to the prompt's own sample statistics when $G$ is small, while a batch-level baseline is more stable. Batch-level advantage normalization later showed up in the ScaleRL recipe as well [<a href="https://arxiv.org/abs/2510.13786" title="Reference 18">18</a>].</p>
+
+            <h2 id="scale">6. Making group methods work at scale</h2>
+
+            <p>Plain GRPO trains fine on a small model for a few hundred steps. Scaling to long chain-of-thought runs exposed several failure modes, and each of the next four papers fixes a specific one.</p>
+
+            <h3>DAPO: four changes</h3>
+
+            <p>DAPO (Decoupled Clip and Dynamic sAmpling Policy Optimization) [<a href="https://arxiv.org/abs/2503.14476" title="Reference 13">13</a>] reached 50 points on AIME 2024 with a Qwen2.5-32B base, and its paper documents each change separately. The four changes:</p>
+
+            <ol>
+                <li><strong>Clip-Higher.</strong> Use asymmetric clip bounds, $\epsilon_{\rm low}=0.2$ and $\epsilon_{\rm high}=0.28$. A rare token with old probability $p$ can rise at most to $p(1+\epsilon_{\rm high})$. For $p=0.01$ that is a rise of 0.0020 at $\epsilon=0.2$ and 0.0028 at 0.28. A token already at $p=0.9$ is limited by the cap at probability 1, so the clip hardly touches it. A symmetric clip therefore throttles exploration of unlikely tokens, and entropy collapses early. Raising only the upper bound lets low-probability tokens grow (Figure 7).</li>
+                <li><strong>Dynamic sampling.</strong> Drop prompts whose group is all correct or all wrong, since they have zero advantage and contribute no gradient, and keep sampling until the batch is full of informative prompts. This keeps the effective batch size stable.</li>
+                <li><strong>Token-level loss.</strong> Average over all tokens in the batch (Table 5), so long responses are not diluted and long reasoning patterns can be learned and unlearned.</li>
+                <li><strong>Overlong reward shaping.</strong> Responses cut off at the length limit are noisy: a correct but long chain of thought gets truncated and scored zero. DAPO first masks the loss of truncated samples (overlong filtering), and then adds a soft penalty that grows over a buffer zone just before the length limit.</li>
+            </ol>
+
+            <p>DAPO also removes the KL term, on the argument that a reasoning model should be free to depart from the base distribution [<a href="https://arxiv.org/abs/2503.14476" title="Reference 13">13</a>].</p>
+
+            <img src="images/clip-higher.svg" alt="Figure 7: Probability headroom under symmetric and asymmetric clipping">
+            <p class="figure-caption">Figure 7: Largest allowed increase in a token's probability in one update. For rare tokens, widening $\epsilon_{\rm high}$ from 0.2 to 0.28 raises the allowance by 40%. For common tokens the allowance is capped by probability 1.</p>
+
+            <h3>CISPO: do not drop the token, clip the weight</h3>
+
+            <p>PPO-style clipping has a side effect for long reasoning: a token whose ratio leaves the band gets zero gradient. MiniMax noticed that these are often rare, high-information tokens such as "However" or "Wait" that start a reflection, and a clipped-out token never contributes to learning [<a href="https://arxiv.org/abs/2506.13585" title="Reference 15">15</a>]. CISPO (Clipped IS-weight Policy Optimization) clips the importance weight itself and stops its gradient, so every token keeps a gradient through $\log\pi_\theta$:</p>
+
+            <div class="equation">
+                $$\mathcal J_{\rm CISPO}(\theta)=\mathbb{E}\Bigg[\frac{1}{\sum_i|y_i|}\sum_{i}\sum_{t}\operatorname{sg}\!\big(\hat\rho_{i,t}\big)\,\hat A_{i}\,\log\pi_\theta(y_{i,t}\mid\cdot)\Bigg],$$
+            </div>
+
+            <div class="equation">
+                $$\hat\rho_{i,t}=\operatorname{clip}\big(\rho_{i,t},\,1-\epsilon^{\rm IS}_{\rm low},\,1+\epsilon^{\rm IS}_{\rm high}\big).$$
+            </div>
+
+            <p>Here $\operatorname{sg}$ means stop-gradient: $\hat\rho$ acts as a bounded weight, not as something to differentiate. The weight caps variance from large ratios while the $\log\pi_\theta$ term keeps the signal. MiniMax reported roughly a 2x speedup over DAPO in their experiments, using the same base model, and a loss that scales to their large hybrid-attention MoE setup [<a href="https://arxiv.org/abs/2506.13585" title="Reference 15">15</a>]. In practice most implementations set the lower bound loose and tune only the upper one.</p>
+
+            <h3>GSPO: make the unit of clipping match the unit of reward</h3>
+
+            <p>The reward belongs to the whole response, but GRPO applies a token-level importance ratio to it. Qwen's GSPO paper [<a href="https://arxiv.org/abs/2507.18071" title="Reference 16">16</a>] argues this is a mismatch: a per-token ratio is a single noisy sample of a distribution ratio, and the noise accumulates over long sequences, particularly for mixture-of-experts models where the active experts can change after a single update. GSPO defines the ratio over the full sequence, length-normalized so that responses of different lengths share a scale:</p>
+
+            <div class="equation">
+                $$s_i(\theta)=\Big(\frac{\pi_\theta(y_i\mid x)}{\pi_{\rm old}(y_i\mid x)}\Big)^{1/|y_i|}=\exp\Big(\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\log\frac{\pi_\theta(y_{i,t}\mid\cdot)}{\pi_{\rm old}(y_{i,t}\mid\cdot)}\Big),$$
+            </div>
+
+            <div class="equation">
+                $$\mathcal J_{\rm GSPO}(\theta)=\mathbb{E}\Big[\frac1G\sum_{i=1}^{G}\min\big(s_i\hat A_i,\ \mathrm{clip}(s_i,1-\epsilon,1+\epsilon)\hat A_i\big)\Big].$$
+            </div>
+
+            <p>The ratio $s_i$ is the geometric mean of the token ratios. One response is either kept or clipped as a whole, so a single wild token no longer decides things. The clip range has to be much narrower than PPO's, on the order of $10^{-4}$, because a geometric mean over hundreds of tokens varies far less than any one ratio [<a href="https://arxiv.org/abs/2507.18071" title="Reference 16">16</a>]. Figure 8 shows the effect on a synthetic 160-token response in which five tokens moved a lot: the token-level clip discards those five, while the sequence ratio is 1.001, so the update proceeds. A single token with ratio 3 in a 200-token response moves $s_i$ only to 1.0055.</p>
+
+            <img src="images/token-vs-sequence-ratio.svg" alt="Figure 8: Token-level ratios versus the sequence-level ratio of GSPO">
+            <p class="figure-caption">Figure 8: A synthetic 160-token response in which five tokens have moved by roughly 35 to 85%. Token-level clipping zeros those five tokens (red). The sequence ratio of GSPO is 1.001 and the response is kept as a unit.</p>
+
+            <p>GSPO's authors also report that it trains MoE models stably without the routing-replay workarounds that GRPO needed [<a href="https://arxiv.org/abs/2507.18071" title="Reference 16">16</a>]. Sequence-level ratios do mean you lose the ability to treat different tokens in one response differently, which is a real trade-off if you want token-level credit.</p>
+
+            <h3>Mismatch, precision and the ScaleRL recipe</h3>
+
+            <p>A separate problem sits under all of these: the policy that <em>generates</em> samples (in an inference engine like vLLM) is not bit-identical to the policy that is <em>trained</em> (in a training framework). Different kernels, precision, and sampling details make $\pi_{\rm old}$ as computed by the trainer differ from the distribution actually sampled from. This mismatch acts like an uncontrolled off-policy error. Remedies include recomputing log-probabilities with the training model, importance-sampling corrections for the mismatch, and higher precision in the output layer.</p>
+
+            <p>ScaleRL [<a href="https://arxiv.org/abs/2510.13786" title="Reference 18">18</a>] asks which of these design choices actually matter when you scale compute. They fit sigmoidal compute-performance curves across a large sweep of runs (hundreds of thousands of GPU-hours in total) and combine the choices that improved the asymptote or the efficiency: the CISPO loss, FP32 precision at the LM head, prompt-level loss averaging, batch-level advantage normalization, zero-variance prompt filtering, and an asynchronous pipeline so that generation and training overlap [<a href="https://arxiv.org/abs/2510.13786" title="Reference 18">18</a>]. A recurring message of that paper is that the loss type and the precision change where the curve flattens out, while many other knobs only change how fast you get there.</p>
+
+            <h2 id="dpo">7. Direct preference optimization</h2>
+
+            <p>Everything so far samples from the policy during training. Direct Preference Optimization (DPO) [<a href="https://arxiv.org/abs/2305.18290" title="Reference 11">11</a>] asks whether you can skip sampling, the reward model and the RL loop, and train on the preference pairs directly. It can, because the KL-regularized objective from Section 1 has a closed-form solution:</p>
+
+            <div class="equation">
+                $$\pi^*(y\mid x)=\frac{1}{Z(x)}\,\pi_{\rm ref}(y\mid x)\exp\!\Big(\frac{1}{\beta}\,r(x,y)\Big).$$
+            </div>
+
+            <p>Take the logarithm and solve for the reward:</p>
+
+            <div class="equation">
+                $$r(x,y)=\beta\log\frac{\pi^*(y\mid x)}{\pi_{\rm ref}(y\mid x)}+\beta\log Z(x).$$
+            </div>
+
+            <p>A reward is therefore a log-ratio between a policy and the reference, plus a term that depends only on the prompt. In the Bradley-Terry loss from Section 2 only the <em>difference</em> between two rewards for the same prompt appears, so $\beta\log Z(x)$ cancels. Replacing $\pi^*$ with the model being trained gives the DPO loss:</p>
+
+            <div class="equation">
+                $$\mathcal L_{\rm DPO}(\theta)=-\,\mathbb{E}_{(x,y_w,y_l)}\Big[\log\sigma\Big(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\rm ref}(y_w\mid x)}-\beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\rm ref}(y_l\mid x)}\Big)\Big].$$
+            </div>
+
+            <p>The expression inside the sigmoid is an <em>implicit reward margin</em> $m$. The policy plays the role of the reward model. Its gradient has a clear reading:</p>
+
+            <div class="equation">
+                $$\nabla_\theta\mathcal L_{\rm DPO}=-\beta\,\mathbb{E}\Big[\sigma(-m)\,\big(\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\big)\Big].$$
+            </div>
+
+            <p>Raise the likelihood of the chosen response, lower that of the rejected one, and weight the pair by $\sigma(-m)$, which is large when the implicit reward ranks the pair <em>wrongly</em> (Figure 9).</p>
+
+            <img src="images/dpo-loss.svg" alt="Figure 9: DPO loss and gradient weight as a function of the margin">
+            <p class="figure-caption">Figure 9: The DPO loss (left) and its gradient weight (right) against the margin $m$. A pair the model already ranks correctly (green point) gets a smaller push than a pair it ranks wrongly (red point).</p>
+
+            <p><strong>Worked example: one pair with $\beta=0.1$.</strong> The first two columns give how much the log-probability of each response has changed relative to the reference.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Case</th><th class="num">$\log\frac{\pi_\theta(y_w)}{\pi_{\rm ref}(y_w)}$</th><th class="num">$\log\frac{\pi_\theta(y_l)}{\pi_{\rm ref}(y_l)}$</th><th class="num">margin $m$</th><th class="num">loss</th><th class="num">weight $\sigma(-m)$</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>model agrees with the label</td><td class="num">$+2.0$</td><td class="num">$-1.0$</td><td class="num">$+0.30$</td><td class="num">0.554</td><td class="num">0.426</td></tr>
+                        <tr><td>model disagrees</td><td class="num">$-1.0$</td><td class="num">$+2.0$</td><td class="num">$-0.30$</td><td class="num">0.854</td><td class="num">0.574</td></tr>
+                        <tr><td>initialization ($\pi_\theta=\pi_{\rm ref}$)</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.693</td><td class="num">0.500</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 6: One preference pair under three states of the model. The margin is $m=\beta\,(\text{col 1}-\text{col 2})$.</p>
+
+            <h3>What DPO gives up</h3>
+
+            <p>DPO is cheap and stable: two forward passes through the policy and two through the frozen reference per pair, one loss, no sampling. The trade-offs are real, though.</p>
+
+            <ul>
+                <li><strong>It is offline.</strong> The pairs usually come from some other model, so the policy is trained on responses it would not itself produce. Online variants regenerate pairs from the current policy and score them with a reward model.</li>
+                <li><strong>It optimizes a ranking, not a reward.</strong> The loss pushes the margin up without bound. Both log-probabilities can fall together, with the rejected one falling faster, which lowers the probability of both responses and can shift mass to outputs that neither contains.</li>
+                <li><strong>Verbosity.</strong> Because sequence log-probabilities sum over tokens, length interacts with the margin. Several follow-ups address that.</li>
+                <li><strong>No exploration.</strong> A reasoning behavior that does not appear in the data cannot be reinforced. This is why verifiable-reward RL, not DPO, produced long-chain-of-thought reasoning from base models [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>].</li>
+            </ul>
+
+            <h3>IPO, SimPO and KTO</h3>
+
+            <ul>
+                <li><strong>IPO</strong> [<a href="https://arxiv.org/abs/2310.12036" title="Reference 19">19</a>] observes that the Bradley-Terry assumption lets DPO overfit when preferences are nearly deterministic: the optimal margin goes to infinity. IPO replaces the log-sigmoid with a squared loss that regresses the margin to a fixed target, $\big(\log\tfrac{\pi_\theta(y_w)\pi_{\rm ref}(y_l)}{\pi_\theta(y_l)\pi_{\rm ref}(y_w)}-\tfrac{1}{2\beta}\big)^2$.</li>
+                <li><strong>SimPO</strong> [<a href="https://arxiv.org/abs/2405.14734" title="Reference 20">20</a>] drops the reference model. Its implicit reward is the <em>average</em> per-token log-probability, $\tfrac{\beta}{|y|}\log\pi_\theta(y\mid x)$, which matches how the model generates and removes a length incentive. A target margin $\gamma$ separates the pair: $-\log\sigma\big(\tfrac{\beta}{|y_w|}\log\pi_\theta(y_w)-\tfrac{\beta}{|y_l|}\log\pi_\theta(y_l)-\gamma\big)$.</li>
+                <li><strong>KTO</strong> [<a href="https://arxiv.org/abs/2402.01306" title="Reference 21">21</a>] needs no pairs. It uses a thumbs-up or thumbs-down label for each response and a loss based on prospect theory, which is useful when pairs for the same prompt are not available.</li>
+            </ul>
+
+            <h2 id="unified">8. One view of everything</h2>
+
+            <p>DeepSeekMath gives a way to see these methods as one family [<a href="https://arxiv.org/abs/2402.03300" title="Reference 9">9</a>]. For almost all of them, the gradient of the objective has the form</p>
+
+            <div class="equation">
+                $$\nabla_\theta\mathcal J=\mathbb{E}_{(x,y)\sim\mathcal D}\Big[\frac{1}{|y|}\sum_{t=1}^{|y|}\mathrm{GC}(x,y,t)\ \nabla_\theta\log\pi_\theta(y_t\mid x,y_{\lt t})\Big].$$
+            </div>
+
+            <p>Two things distinguish the methods: where the data $\mathcal D$ comes from (a fixed dataset, or samples from the current policy), and the gradient coefficient $\mathrm{GC}$, a number that scales each token's push up or down.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Method</th><th>Data</th><th>Gradient coefficient per token</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>SFT</td><td>fixed demonstrations</td><td>1</td></tr>
+                        <tr><td>Rejection-sampling fine-tuning</td><td>samples from a fixed model</td><td>1 if the sample is correct, 0 otherwise</td></tr>
+                        <tr><td>DPO</td><td>fixed preference pairs</td><td>$+\beta\,\sigma(-m)$ on chosen tokens, $-\beta\,\sigma(-m)$ on rejected tokens</td></tr>
+                        <tr><td>Online rejection sampling</td><td>samples from the current policy</td><td>1 if correct, 0 otherwise</td></tr>
+                        <tr><td>PPO</td><td>samples from the current policy</td><td>$A_t$ from the critic (with clipping)</td></tr>
+                        <tr><td>GRPO</td><td>samples from the current policy</td><td>$\hat A_i+\beta\big(\tfrac{\pi_{\rm ref}}{\pi_\theta}-1\big)$</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 7: The same gradient shape for different algorithms [<a href="https://arxiv.org/abs/2402.03300" title="Reference 9">9</a>].</p>
+
+            <p>With this table, the progression in Sections 4 to 7 reads as a series of answers to the same question: what number should multiply each token's gradient? SFT says 1 for everything. Rejection sampling says 1 for correct samples only. PPO says "the advantage, from a learned critic". GRPO says "the advantage, from the group". DPO says "the sigmoid of how wrong the implicit reward is". The later papers (Dr. GRPO, DAPO, CISPO, GSPO) keep the group-based coefficient and change how it is weighted, clipped or averaged. Figure 10 puts them on a timeline.</p>
+
+            <img src="images/timeline.svg" alt="Figure 10: Timeline of post-training algorithms from 2017 to 2025">
+            <p class="figure-caption">Figure 10: A timeline of the algorithms in this article, colored by family: actor-critic, critic-free policy gradient, direct preference, and verifiable-reward training.</p>
+
+            <h2 id="choosing">9. Choosing an algorithm</h2>
+
+            <p>These are rules of thumb, not results from a controlled comparison. Published comparisons use different base models, data and budgets, so treat any ranking with caution.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Situation</th><th>Reasonable starting point</th><th>Why</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>You have preference pairs, no verifier, a modest budget</td><td>DPO (or SimPO if you want to skip the reference model)</td><td>No sampling, no reward model. Tune $\beta$ and watch response length.</td></tr>
+                        <tr><td>You have unpaired good/bad labels</td><td>KTO</td><td>Does not require pairs for the same prompt.</td></tr>
+                        <tr><td>Verifiable rewards (math, code, tests), dense GPU budget</td><td>GRPO family: DAPO-style loss, or CISPO/GSPO for long runs</td><td>No critic, binary rewards give a clean group signal.</td></tr>
+                        <tr><td>MoE model with long responses</td><td>GSPO or an importance-weight-clipped loss</td><td>Token-level ratios are noisy when experts shift.</td></tr>
+                        <tr><td>Learned reward model, short responses, need per-token credit</td><td>PPO</td><td>The critic gives token-level credit that group methods cannot.</td></tr>
+                        <tr><td>Memory is tight and you want RL</td><td>RLOO or ReMax</td><td>Fewer moving parts than PPO, only one model trained.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 8: Starting points. The right answer depends on your data and compute.</p>
+
+            <p>A common practical pipeline combines several of them: SFT or distillation for format and a cold start, a verifiable-reward RL stage for reasoning, rejection-sampling fine-tuning on the best outputs, and a final preference stage for helpfulness and safety. DeepSeek-R1 followed that structure [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>], and Tülu 3 followed a similar one with SFT, DPO and RLVR [<a href="https://arxiv.org/abs/2411.15124" title="Reference 10">10</a>].</p>
+
+            <h2 id="questions">10. Questions that come up</h2>
+
+            <p>When I first worked through this material, the same confusions kept coming up. Here are the answers I found most useful.</p>
+
+            <h3>Is the reward model the same network as the policy?</h3>
+            <p>No. Both usually start from the same pretrained or SFT checkpoint, but the reward model gets a scalar head instead of the vocabulary head and is trained separately on preference data. During PPO, the reward model is frozen. The policy is the only network that produces text.</p>
+
+            <h3>Why does PPO need a critic if there is already a reward model?</h3>
+            <p>They answer different questions. The reward model scores a <em>finished</em> response. The critic estimates, from a <em>partial</em> response, what score the finished one is likely to get. That estimate is what lets PPO say that token 37 is where things went well or badly, instead of giving the same credit to every token. GRPO has no critic, so every token in a response shares one advantage.</p>
+
+            <h3>Does GRPO still use a reward model?</h3>
+            <p>GRPO needs <em>some</em> reward for each response. That can be a learned reward model, as in DeepSeekMath's original setup, or a rule-based checker, as in R1-Zero. What it does not need is a value network. The group replaces the critic, not the reward.</p>
+
+            <h3>Where does the KL penalty go: the reward or the loss?</h3>
+            <p>Both conventions exist. PPO-based RLHF puts it in the per-token reward ($r_t=-\beta\log\tfrac{\pi_\theta}{\pi_{\rm ref}}+\dots$), so the critic and GAE see it. GRPO puts a separate KL estimator in the loss, so the advantage stays a function of the task reward alone. Some recent recipes set $\beta=0$ [<a href="https://arxiv.org/abs/2503.14476" title="Reference 13">13</a>].</p>
+
+            <h3>Why is the reward only on the last token?</h3>
+            <p>Because the reward model or checker judges the finished answer. It is a property of the game, not a choice: until the end of the response there is nothing to score. Process reward models try to change this by scoring intermediate steps [<a href="https://arxiv.org/abs/2305.20050" title="Reference 22">22</a>]. They need step-level labels (Lightman et al. collected about 800,000 human step annotations for math) and are more exposed to reward hacking, so the large open reasoning recipes of 2025 mostly stuck with outcome rewards [<a href="https://arxiv.org/abs/2501.12948" title="Reference 12">12</a>].</p>
+
+            <h3>Does a larger group $G$ always help?</h3>
+            <p>It reduces the variance of the group baseline and raises the chance of at least one success on hard prompts, which makes learning possible there. The cost is more generation per prompt, and on easy prompts the extra samples are wasted. DAPO's dynamic sampling and filtering of zero-variance groups address the same waste from the other side [<a href="https://arxiv.org/abs/2503.14476" title="Reference 13">13</a>].</p>
+
+            <h3>Why does the clip not stop the policy from changing a lot?</h3>
+            <p>It removes the gradient from tokens already outside the band, but other tokens in the batch, or later epochs, can still move the policy. It is a soft trust region. If you need a hard limit, use fewer epochs per batch, a smaller learning rate, or monitor the approximate KL and stop early.</p>
+
+            <h3>Is DPO "RL"?</h3>
+            <p>It is derived from the same KL-regularized objective, and at the optimum it matches the RLHF solution under the Bradley-Terry assumption. In practice it is supervised learning on a fixed dataset. The policy never generates a sample whose reward is then used, so it does not explore.</p>
+
+            <h2 id="monitoring">11. What to watch during training</h2>
+
+            <p>The loss curve of an RL run tells you little. These signals tell you more:</p>
+
+            <ul>
+                <li><strong>Mean reward on training prompts</strong> should rise. Track a held-out set as well; a gap that widens is the first sign of overfitting or reward hacking.</li>
+                <li><strong>Response length</strong>, split by correct and incorrect responses. Steady growth in incorrect responses can mean the loss averaging favors long failures (Section 5).</li>
+                <li><strong>Entropy</strong> of the policy. A fast collapse means exploration has stopped (Clip-Higher is one remedy).</li>
+                <li><strong>KL to the reference</strong> and <strong>approximate KL between old and new policy</strong> within a step. A jump in the second means a bad update.</li>
+                <li><strong>Clip fraction</strong>, the share of tokens whose ratio left the band. A very high value means the steps are too large.</li>
+                <li><strong>Share of zero-variance groups.</strong> If most prompts are all-correct or all-wrong, the batch has little signal and the data is too easy or too hard.</li>
+                <li><strong>Log-probability gap between inference engine and trainer</strong> on the same samples, as a check on the mismatch problem from Section 6.</li>
+                <li><strong>Gradient norm</strong> spikes, which usually precede divergence.</li>
+            </ul>
+
+            <h2 id="code">12. Implementing it in PyTorch</h2>
+
+            <p>Each algorithm above fits in a few dozen lines once you have a language model to apply it to. This section builds the model and every algorithm in plain PyTorch, with no RL library. All of it lives in one file, <a href="rl_llm.py">rl_llm.py</a>, and the blocks below are cut from that file, so what you read is what ran.</p>
+
+            <p>To keep a full run to about a minute on a laptop CPU, the model is a 2-layer GPT-2 and the task is a toy one. The algorithms do not depend on that. Swap in the default 12-layer, 768-wide config, load OpenAI's weights with <code>load_hf_weights</code>, and the same functions apply. What changes at real scale is the engineering around them: a KV cache for generation, padding for prompts of different lengths, distributed training, and a separate inference engine for rollouts (which brings back the mismatch problem from Section 6).</p>
+
+            <h3>GPT-2 from scratch</h3>
+
+            <p>GPT-2 is a stack of pre-norm transformer blocks with learned position embeddings, a tanh-approximated GELU, and an output layer tied to the token embedding. The module names below match the OpenAI checkpoint, so <code>load_hf_weights</code> can copy a Hugging Face state dict across (those checkpoints store four of the weight matrices transposed, as <code>Conv1D</code>). To check the implementation I built a randomly initialized <code>GPT2LMHeadModel</code> from Hugging Face, copied its weights into this module, and compared logits on random tokens. The outputs were identical.</p>
+
+            <pre><code>import copy
+import math
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F</code></pre>
+            <pre><code>@dataclass
+class GPTConfig:
+    vocab_size: int = 50257
+    block_size: int = 1024
+    n_layer: int = 12
+    n_head: int = 12
+    n_embd: int = 768
+
+
+class Attention(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.n_head = c.n_head
+        self.c_attn = nn.Linear(c.n_embd, 3 * c.n_embd)
+        self.c_proj = nn.Linear(c.n_embd, c.n_embd)
+
+    def forward(self, x):
+        B, T, C = x.shape
+        q, k, v = self.c_attn(x).split(C, dim=2)
+        q, k, v = (t.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)
+                   for t in (q, k, v))
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.c_proj(y.transpose(1, 2).reshape(B, T, C))
+
+
+class MLP(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.c_fc = nn.Linear(c.n_embd, 4 * c.n_embd)
+        self.c_proj = nn.Linear(4 * c.n_embd, c.n_embd)
+
+    def forward(self, x):
+        return self.c_proj(F.gelu(self.c_fc(x), approximate=&quot;tanh&quot;))
+
+
+class Block(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.ln_1, self.attn = nn.LayerNorm(c.n_embd), Attention(c)
+        self.ln_2, self.mlp = nn.LayerNorm(c.n_embd), MLP(c)
+
+    def forward(self, x):
+        x = x + self.attn(self.ln_1(x))
+        return x + self.mlp(self.ln_2(x))
+
+
+class GPT(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.c = c
+        self.wte = nn.Embedding(c.vocab_size, c.n_embd)
+        self.wpe = nn.Embedding(c.block_size, c.n_embd)
+        self.h = nn.ModuleList(Block(c) for _ in range(c.n_layer))
+        self.ln_f = nn.LayerNorm(c.n_embd)
+        self.lm_head = nn.Linear(c.n_embd, c.vocab_size, bias=False)
+        self.lm_head.weight = self.wte.weight              # weight tying, as in GPT-2
+        self.apply(self._init)
+
+    @staticmethod
+    def _init(m):
+        if isinstance(m, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(m.weight, std=0.02)
+        if isinstance(m, nn.Linear) and m.bias is not None:
+            nn.init.zeros_(m.bias)
+
+    def forward(self, idx):
+        x = self.wte(idx) + self.wpe(torch.arange(idx.size(1), device=idx.device))
+        for block in self.h:
+            x = block(x)
+        x = self.ln_f(x)
+        return self.lm_head(x), x                          # logits, final hidden states
+
+
+def load_hf_weights(model, hf_state_dict):
+    &quot;&quot;&quot;Copy OpenAI GPT-2 weights (via Hugging Face) into the model above.&quot;&quot;&quot;
+    conv1d = (&quot;attn.c_attn.weight&quot;, &quot;attn.c_proj.weight&quot;,
+              &quot;mlp.c_fc.weight&quot;, &quot;mlp.c_proj.weight&quot;)
+    mine = model.state_dict()
+    for k in mine:
+        if k == &quot;lm_head.weight&quot;:
+            continue
+        w = hf_state_dict[&quot;transformer.&quot; + k]
+        mine[k].copy_(w.t() if k.endswith(conv1d) else w)  # HF Conv1D is [in, out]
+    return model</code></pre>
+
+            <h3>A toy task with a verifiable reward</h3>
+
+            <p>The task is to reverse four digits: the prompt <code>1 2 3 4 =</code> should produce <code>4 3 2 1</code> followed by an end-of-sequence token. The reward is 1 for an exact match and 0 otherwise, which makes it a small RLVR problem (Section 2). The base model comes from supervised fine-tuning on demonstrations of mixed quality: 40% of them have one wrong digit. After that stage, sampling at temperature 1 gives a correct answer 0.686 of the time, while greedy decoding is already right every time. So the room for RL is in the sampling distribution, which is the quantity a reward on sampled responses measures.</p>
+
+            <pre><code>EQ, EOS, VOCAB = 10, 11, 12          # tokens 0-9 are digits
+K = 4                                # digits per prompt
+
+
+def make_prompts(n, gen=None):
+    digits = torch.randint(0, 10, (n, K), generator=gen)
+    return torch.cat([digits, torch.full((n, 1), EQ)], 1)            # e.g. 1 2 3 4 =
+
+
+def target_of(prompt):
+    eos = torch.full((len(prompt), 1), EOS)
+    return torch.cat([prompt[:, :K].flip(1), eos], 1)                 # 4 3 2 1 EOS
+
+
+def reward_fn(prompt, resp):
+    &quot;&quot;&quot;Verifiable reward: 1 if the response is the reversed digits followed by EOS.&quot;&quot;&quot;
+    return (resp[:, :K + 1] == target_of(prompt)).all(1).float()
+
+
+def sft_batch(n, p_noise=0.4):
+    &quot;&quot;&quot;Demonstrations of mixed quality: with probability p_noise one digit is wrong.&quot;&quot;&quot;
+    prompt = make_prompts(n)
+    resp = target_of(prompt)
+    bad = torch.rand(n) &lt; p_noise
+    pos = torch.randint(0, K, (n,))
+    wrong = (resp[torch.arange(n), pos] + torch.randint(1, 10, (n,))) % 10
+    resp[bad, pos[bad]] = wrong[bad]
+    return prompt, resp
+
+
+def pair_batch(n):
+    &quot;&quot;&quot;Preference pairs: the correct answer is chosen, a corrupted one is rejected.&quot;&quot;&quot;
+    prompt = make_prompts(n)
+    chosen = target_of(prompt)
+    rejected = chosen.clone()
+    pos = torch.randint(0, K, (n,))
+    rows = torch.arange(n)
+    rejected[rows, pos] = (chosen[rows, pos] + torch.randint(1, 10, (n,))) % 10
+    return prompt, chosen, rejected
+
+
+def sft_train(model, steps=1500, bs=128, lr=3e-3):
+    opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    for _ in range(steps):
+        prompt, resp = sft_batch(bs)
+        full = torch.cat([prompt, resp], 1)
+        logits, _ = model(full[:, :-1])
+        loss = F.cross_entropy(logits[:, K:].reshape(-1, VOCAB), resp.reshape(-1))
+        opt.zero_grad(); loss.backward(); opt.step()
+    return model</code></pre>
+
+            <h3>Rollouts and log-probabilities</h3>
+
+            <p>Three helpers do the work every algorithm needs. <code>generate</code> samples tokens one at a time and returns a mask that is 1 up to and including the first end-of-sequence token. Padding sits on the right, so the causal attention of earlier tokens is never affected and no attention mask is required. <code>token_logprobs</code> runs the model on prompt plus response and picks out $\log\pi(y_t\mid x,y_{\lt t})$ for each response token; the slice starts at <code>prompt.size(1) - 1</code> because the logits at position $i$ predict token $i+1$. <code>collect</code> samples $G$ responses per prompt, scores them, and stores the log-probabilities under the sampling policy (<code>old_logp</code>) and the reference (<code>ref_logp</code>), computed once without gradients. <code>kl_k3</code> is the GRPO estimator from Section 5. I checked numerically that its average under $\pi$ equals $\mathrm{KL}(\pi\,\|\,\pi_{\rm ref})$ and that no sample gives a negative value.</p>
+
+            <pre><code>@torch.no_grad()
+def generate(model, prompt, max_new=K + 3, greedy=False):
+    &quot;&quot;&quot;Sample responses token by token. Returns tokens [B, L] and a mask [B, L] that is 1
+    up to and including the first EOS.&quot;&quot;&quot;
+    seq, done = prompt, torch.zeros(len(prompt), dtype=torch.bool)
+    mask = []
+    for _ in range(max_new):
+        logits = model(seq)[0][:, -1]
+        probs = F.softmax(logits, -1)
+        nxt = logits.argmax(-1) if greedy else torch.multinomial(probs, 1).squeeze(1)
+        nxt = torch.where(done, torch.full_like(nxt, EOS), nxt)  # pad with EOS after finishing
+        mask.append((~done).float())
+        done = done | (nxt == EOS)
+        seq = torch.cat([seq, nxt[:, None]], 1)
+    return seq[:, prompt.size(1):], torch.stack(mask, 1)
+
+
+def token_logprobs(model, prompt, resp):
+    &quot;&quot;&quot;log pi(y_t | x, y_&lt;t) for every response token, shape [B, L].&quot;&quot;&quot;
+    full = torch.cat([prompt, resp], 1)
+    logits, _ = model(full[:, :-1])
+    logp = F.log_softmax(logits[:, prompt.size(1) - 1:], -1)
+    return logp.gather(-1, resp[..., None]).squeeze(-1)
+
+
+@torch.no_grad()
+def collect(policy, ref, prompts, G=1, with_greedy=False):
+    &quot;&quot;&quot;Sample G responses per prompt and gather everything the algorithms need.&quot;&quot;&quot;
+    prompt = prompts.repeat_interleave(G, 0)
+    resp, mask = generate(policy, prompt)
+    out = dict(prompt=prompt, resp=resp, mask=mask, reward=reward_fn(prompt, resp),
+               old_logp=token_logprobs(policy, prompt, resp),
+               ref_logp=token_logprobs(ref, prompt, resp))
+    if with_greedy:                                                   # for ReMax
+        g, _ = generate(policy, prompt, greedy=True)
+        out[&quot;greedy_reward&quot;] = reward_fn(prompt, g)
+    return out
+
+
+def kl_k3(logp, ref_logp):
+    &quot;&quot;&quot;Unbiased, non-negative per-token KL estimator used by GRPO.&quot;&quot;&quot;
+    d = ref_logp - logp
+    return d.exp() - d - 1</code></pre>
+
+            <h3>The reward model</h3>
+
+            <p>A reward model is the same GPT body with a scalar head on the last response token (Figure 2). The training loop feeds the chosen and rejected answers through the same network and applies the Bradley-Terry loss. On pairs of correct and corrupted answers, a reward model trained for 300 steps ranks 0.986 of held-out pairs correctly. To use it in PPO, replace <code>reward_fn</code> with a call to it.</p>
+
+            <pre><code>class RewardModel(nn.Module):
+    &quot;&quot;&quot;GPT body + a linear layer mapping the last response token&#x27;s hidden state to a score.&quot;&quot;&quot;
+    def __init__(self, gpt):
+        super().__init__()
+        self.gpt, self.head = gpt, nn.Linear(gpt.c.n_embd, 1)
+
+    def forward(self, prompt, resp, mask):
+        _, h = self.gpt(torch.cat([prompt, resp], 1))
+        last = prompt.size(1) + mask.sum(1).long() - 1  # index of the last real token
+        return self.head(h[torch.arange(len(h)), last]).squeeze(-1)
+
+
+def bradley_terry_loss(r_chosen, r_rejected):
+    return -F.logsigmoid(r_chosen - r_rejected).mean()
+
+
+def rm_train(rm, steps=300, bs=128, lr=1e-3):
+    opt = torch.optim.AdamW(rm.parameters(), lr=lr)
+    ones = torch.ones(bs, K + 1)  # every pair has the same length
+    for _ in range(steps):
+        prompt, chosen, rejected = pair_batch(bs)
+        loss = bradley_terry_loss(rm(prompt, chosen, ones), rm(prompt, rejected, ones))
+        opt.zero_grad(); loss.backward(); opt.step()
+    return rm</code></pre>
+
+            <h3>The critic</h3>
+
+            <p>The critic has the same shape, but it reads a value at every response position instead of only at the end. It is initialized from the same checkpoint as the policy, as in Section 4.</p>
+
+            <pre><code>class ValueModel(nn.Module):
+    &quot;&quot;&quot;The PPO critic: a GPT body with a scalar head. Returns V(s_t) for t = 0..L-1,
+    where s_t is the prompt plus the first t response tokens.&quot;&quot;&quot;
+    def __init__(self, gpt):
+        super().__init__()
+        self.gpt, self.head = gpt, nn.Linear(gpt.c.n_embd, 1)
+
+    def forward(self, prompt, resp):
+        _, h = self.gpt(torch.cat([prompt, resp], 1)[:, :-1])
+        return self.head(h[:, prompt.size(1) - 1:]).squeeze(-1)</code></pre>
+
+            <h3>Advantages</h3>
+
+            <p>The functions below turn rewards into the advantage each method uses. <code>gae</code> handles padded batches by masking the TD errors and resetting the running sum at the end of each response. Fed the numbers from Table 2, it returns $(-0.054,\ 0.017,\ 0.018,\ 0.167,\ 0.270)$ at $\lambda=0.95$ and the return minus the critic at $\lambda=1$. The group functions reproduce Table 3 to the digit.</p>
+
+            <pre><code>def per_token_rewards(logp, ref_logp, R, mask, beta):
+    &quot;&quot;&quot;PPO-style reward: -beta * log-ratio per token, plus the score R on the last token.&quot;&quot;&quot;
+    r = -beta * (logp - ref_logp) * mask
+    r[torch.arange(len(r)), mask.sum(1).long() - 1] += R
+    return r
+
+
+def gae(r, v, mask, gamma=1.0, lam=0.95):
+    &quot;&quot;&quot;Generalized advantage estimation. r, v, mask: [B, L]; value after the last token is 0.&quot;&quot;&quot;
+    shift = lambda x: torch.cat([x[:, 1:], torch.zeros_like(x[:, :1])], 1)   # x_{t+1}
+    v_next = shift(v) * shift(mask)
+    delta = (r + gamma * v_next - v) * mask
+    adv, last = torch.zeros_like(r), torch.zeros(len(r))
+    for t in reversed(range(r.size(1))):
+        nxt = mask[:, t + 1] if t + 1 &lt; r.size(1) else torch.zeros(len(r))
+        last = delta[:, t] + gamma * lam * last * nxt
+        adv[:, t] = last
+    return adv
+
+
+def whiten(x, mask):
+    n = mask.sum()
+    mean = (x * mask).sum() / n
+    var = (((x - mean) * mask) ** 2).sum() / n
+    return (x - mean) * mask / (var.sqrt() + 1e-6)
+
+
+def grpo_advantage(R, G, use_std=True):
+    g = R.view(-1, G)
+    a = g - g.mean(1, keepdim=True)
+    if use_std:
+        a = a / (g.std(1, unbiased=False, keepdim=True) + 1e-6)  # use_std=False gives Dr. GRPO
+    return a.view(-1)
+
+
+def rloo_advantage(R, G):
+    g = R.view(-1, G)
+    others = (g.sum(1, keepdim=True) - g) / (G - 1)                   # mean of the other G-1
+    return (g - others).view(-1)
+
+
+def remax_advantage(R, R_greedy):
+    return R - R_greedy  # baseline = greedy response&#x27;s reward
+
+
+def reinforce_pp_advantage(r_tok, mask):
+    &quot;&quot;&quot;Return-to-go of the per-token rewards, normalized over the whole batch. No critic.&quot;&quot;&quot;
+    ret = r_tok.flip(1).cumsum(1).flip(1) * mask
+    return whiten(ret, mask)</code></pre>
+
+            <h3>Policy losses</h3>
+
+            <p><code>policy_loss</code> is the function from Section 5, now accepting either one advantage per response or one per token (PPO needs the latter). Its three <code>norm</code> modes give GRPO, DAPO and Dr. GRPO. I checked the gradient weights on a batch of two responses of 3 and 12 tokens: the sample-level weights come out as $1/(G|y_i|)=0.167$ and $0.042$, the token-level ones as $1/\sum|y_j|=0.067$ for both, and the constant ones as $1/(G L_{\max})=0.042$. For a token with ratio 1.5, a positive advantage gives zero gradient and a negative advantage gives gradient 1.5, as in Figure 3. <code>cispo_loss</code> keeps a gradient of $-1.28$ for that same token (the clipped weight $1.28$ times the advantage), because only the weight is clipped. <code>gspo_loss</code> reproduces the sequence ratio of 1.0055 from Section 6 when one of 200 tokens has ratio 3.</p>
+
+            <pre><code>def policy_loss(logp, old_logp, adv, mask, eps_low=0.2, eps_high=0.2,
+                norm=&quot;sample&quot;, max_len=2048):
+    &quot;&quot;&quot;Clipped surrogate. adv: [B] (one advantage per response) or [B, L] (per token).&quot;&quot;&quot;
+    ratio = (logp - old_logp).exp()
+    a = adv if adv.dim() == 2 else adv[:, None]
+    obj = torch.minimum(ratio * a, ratio.clamp(1 - eps_low, 1 + eps_high) * a) * mask
+    if norm == &quot;sample&quot;:                                              # GRPO
+        return -(obj.sum(1) / mask.sum(1)).mean()
+    if norm == &quot;token&quot;:                                               # DAPO
+        return -obj.sum() / mask.sum()
+    if norm == &quot;const&quot;:                                               # Dr. GRPO
+        return -(obj.sum(1) / max_len).mean()
+
+
+def reinforce_loss(logp, adv, mask):
+    &quot;&quot;&quot;Plain policy gradient (ReMax, RLOO): no ratio, no clipping, one step per batch.&quot;&quot;&quot;
+    return -((adv[:, None] * logp * mask).sum(1) / mask.sum(1)).mean()
+
+
+def cispo_loss(logp, old_logp, adv, mask, eps_high=0.28):
+    &quot;&quot;&quot;Clip the importance weight, stop its gradient, keep log pi&#x27;s gradient for every token.&quot;&quot;&quot;
+    w = (logp - old_logp).exp().clamp(max=1 + eps_high).detach()
+    return -(w * adv[:, None] * logp * mask).sum() / mask.sum()
+
+
+def gspo_loss(logp, old_logp, adv, mask, eps_low=3e-4, eps_high=4e-4):
+    &quot;&quot;&quot;One importance ratio per response: the geometric mean of its token ratios.&quot;&quot;&quot;
+    s = ((logp - old_logp) * mask).sum(1) / mask.sum(1)
+    s = s.exp()
+    obj = torch.minimum(s * adv, s.clamp(1 - eps_low, 1 + eps_high) * adv)
+    return -obj.mean()
+
+
+def value_loss(v, returns, mask):
+    return 0.5 * (((v - returns) ** 2) * mask).sum() / mask.sum()
+
+
+def soft_overlong_penalty(length, max_len, buffer):
+    &quot;&quot;&quot;DAPO soft punishment: 0 within the limit, then down to -1 across `buffer` tokens.&quot;&quot;&quot;
+    return ((max_len - buffer - length) / buffer).clamp(-1.0, 0.0)</code></pre>
+
+            <h3>DPO and its relatives</h3>
+
+            <p>The preference losses work on sequence log-probabilities, so they use the same <code>token_logprobs</code>, summed over each response. With $\beta=0.1$, <code>dpo_loss</code> returns 0.554, 0.854 and 0.693 for the three cases in Table 6. IPO, SimPO and KTO differ only in the loss; KTO here uses a simplified batch estimate for its reference point. <code>dpo_train</code> runs the full loop on chosen and rejected pairs, with a frozen copy of the starting model as reference.</p>
+
+            <pre><code>def seq_logp(logp, mask):
+    return (logp * mask).sum(1)
+
+
+def dpo_loss(pi_w, pi_l, ref_w, ref_l, beta=0.1):
+    margin = beta * ((pi_w - ref_w) - (pi_l - ref_l))
+    return -F.logsigmoid(margin).mean()
+
+
+def ipo_loss(pi_w, pi_l, ref_w, ref_l, beta=0.1):
+    margin = (pi_w - ref_w) - (pi_l - ref_l)
+    return ((margin - 1 / (2 * beta)) ** 2).mean()
+
+
+def simpo_loss(pi_w, pi_l, len_w, len_l, beta=2.0, gamma=1.0):
+    &quot;&quot;&quot;Reference-free: average log-probability per token as the implicit reward.&quot;&quot;&quot;
+    return -F.logsigmoid(beta * (pi_w / len_w - pi_l / len_l) - gamma).mean()
+
+
+def kto_loss(pi, ref, desirable, beta=0.1):
+    &quot;&quot;&quot;Unpaired labels. desirable: bool [B]. z is a batch estimate of the KL (simplified).&quot;&quot;&quot;
+    r = pi - ref
+    z = r.mean().clamp(min=0).detach()
+    good, bad = 1 - torch.sigmoid(beta * (r - z)), 1 - torch.sigmoid(beta * (z - r))
+    return torch.where(desirable, good, bad).mean()
+
+
+def dpo_train(policy, ref, steps=100, bs=64, lr=2e-4, beta=0.1):
+    opt = torch.optim.AdamW(policy.parameters(), lr=lr)
+    for _ in range(steps):
+        prompt, chosen, rejected = pair_batch(bs)
+        ones = torch.ones(bs, K + 1)
+        pi_w, pi_l = (seq_logp(token_logprobs(policy, prompt, y), ones)
+                      for y in (chosen, rejected))
+        with torch.no_grad():
+            ref_w, ref_l = (seq_logp(token_logprobs(ref, prompt, y), ones)
+                            for y in (chosen, rejected))
+        loss = dpo_loss(pi_w, pi_l, ref_w, ref_l, beta)
+        opt.zero_grad(); loss.backward(); opt.step()
+    return policy</code></pre>
+
+            <h3>The training loop</h3>
+
+            <p>One function covers every online method. It samples a batch, computes advantages in the way the chosen algorithm requires, and then takes a few minibatch steps. The table after the code shows how each <code>algo</code> maps onto the functions above.</p>
+
+            <pre><code>@torch.no_grad()
+def evaluate(policy, n=512, greedy=False, seed=123):
+    prompts = make_prompts(n, torch.Generator().manual_seed(seed))
+    resp, _ = generate(policy, prompts, greedy=greedy)
+    return reward_fn(prompts, resp).mean().item()
+
+
+def rl_train(algo, policy, ref, steps=60, n_prompts=64, G=8, epochs=2, mb=128, lr=2e-4,
+             beta=0.0, critic=None, log=None):
+    &quot;&quot;&quot;algo: ppo | reinforce_pp | remax | rloo | grpo | dr_grpo | dapo | cispo | gspo&quot;&quot;&quot;
+    if algo in (&quot;ppo&quot;, &quot;reinforce_pp&quot;, &quot;remax&quot;):
+        G, n_prompts = 1, n_prompts * G  # no groups; same samples per step
+    opt = torch.optim.AdamW(policy.parameters(), lr=lr)
+    if critic is not None:
+        copt = torch.optim.AdamW(critic.parameters(), lr=lr * 5)
+    for step in range(steps):
+        ro = collect(policy, ref, make_prompts(n_prompts), G, with_greedy=(algo == &quot;remax&quot;))
+        R, mask = ro[&quot;reward&quot;], ro[&quot;mask&quot;]
+        tok_adv = None
+        if algo == &quot;ppo&quot;:
+            r_tok = per_token_rewards(ro[&quot;old_logp&quot;], ro[&quot;ref_logp&quot;], R, mask, beta)
+            with torch.no_grad():
+                v = critic(ro[&quot;prompt&quot;], ro[&quot;resp&quot;]) * mask
+            tok_adv = gae(r_tok, v, mask)
+            returns = tok_adv + v
+            tok_adv = whiten(tok_adv, mask)
+        elif algo == &quot;reinforce_pp&quot;:
+            r_tok = per_token_rewards(ro[&quot;old_logp&quot;], ro[&quot;ref_logp&quot;], R, mask, beta)
+            tok_adv = reinforce_pp_advantage(r_tok, mask)
+        elif algo == &quot;remax&quot;:
+            adv = remax_advantage(R, ro[&quot;greedy_reward&quot;])
+        elif algo == &quot;rloo&quot;:
+            adv = rloo_advantage(R, G)
+        elif algo in (&quot;dr_grpo&quot;,):
+            adv = grpo_advantage(R, G, use_std=False)
+        else:  # grpo, dapo, cispo, gspo
+            adv = grpo_advantage(R, G, use_std=True)
+
+        keep = torch.ones(len(R), dtype=torch.bool)
+        if algo == &quot;dapo&quot;:  # dynamic sampling: drop all-right / all-wrong groups
+            keep = (R.view(-1, G).std(1) &gt; 0).repeat_interleave(G)
+            if keep.sum() == 0:
+                continue
+        idx_all = keep.nonzero().squeeze(1)
+
+        for _ in range(1 if algo in (&quot;remax&quot;, &quot;rloo&quot;) else epochs):
+            for idx in idx_all[torch.randperm(len(idx_all))].split(mb):
+                p, y, m = ro[&quot;prompt&quot;][idx], ro[&quot;resp&quot;][idx], mask[idx]
+                logp, old = token_logprobs(policy, p, y), ro[&quot;old_logp&quot;][idx]
+                if algo in (&quot;ppo&quot;, &quot;reinforce_pp&quot;):
+                    loss = policy_loss(logp, old, tok_adv[idx], m)
+                elif algo in (&quot;remax&quot;, &quot;rloo&quot;):
+                    loss = reinforce_loss(logp, adv[idx], m)
+                elif algo == &quot;cispo&quot;:
+                    loss = cispo_loss(logp, old, adv[idx], m)
+                elif algo == &quot;gspo&quot;:
+                    loss = gspo_loss(logp, old, adv[idx], m)
+                elif algo == &quot;dr_grpo&quot;:
+                    loss = policy_loss(logp, old, adv[idx], m, norm=&quot;const&quot;, max_len=m.size(1))
+                elif algo == &quot;dapo&quot;:
+                    loss = policy_loss(logp, old, adv[idx], m, eps_high=0.28, norm=&quot;token&quot;)
+                else:                                                 # grpo
+                    loss = policy_loss(logp, old, adv[idx], m)
+                    if beta &gt; 0:
+                        kl = (kl_k3(logp, ro[&quot;ref_logp&quot;][idx]) * m).sum(1) / m.sum(1)
+                        loss = loss + beta * kl.mean()
+                opt.zero_grad(); loss.backward()
+                nn.utils.clip_grad_norm_(policy.parameters(), 1.0); opt.step()
+                if algo == &quot;ppo&quot;:
+                    vl = value_loss(critic(p, y), returns[idx], m)
+                    copt.zero_grad(); vl.backward(); copt.step()
+        if log and (step + 1) % 10 == 0:
+            log(algo, step + 1, R.mean().item())
+    return policy</code></pre>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th><code>algo</code></th><th>Advantage</th><th>Loss</th><th>Notes</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>ppo</td><td>GAE from the critic, whitened</td><td><code>policy_loss</code> with per-token advantages</td><td>critic trained with <code>value_loss</code>; KL goes in the reward</td></tr>
+                        <tr><td>reinforce_pp</td><td>return-to-go, whitened over the batch</td><td><code>policy_loss</code> with per-token advantages</td><td>no critic</td></tr>
+                        <tr><td>remax</td><td>reward minus the greedy response's reward</td><td><code>reinforce_loss</code></td><td>one step per batch</td></tr>
+                        <tr><td>rloo</td><td>leave-one-out group mean</td><td><code>reinforce_loss</code></td><td>one step per batch</td></tr>
+                        <tr><td>grpo</td><td>group mean and std</td><td><code>policy_loss</code>, sample-level</td><td>$k_3$ KL in the loss, $\beta=0.04$</td></tr>
+                        <tr><td>dr_grpo</td><td>group mean only</td><td><code>policy_loss</code>, constant divisor</td><td></td></tr>
+                        <tr><td>dapo</td><td>group mean and std</td><td><code>policy_loss</code>, token-level, $\epsilon_{\rm high}=0.28$</td><td>all-right and all-wrong groups dropped</td></tr>
+                        <tr><td>cispo</td><td>group mean and std</td><td><code>cispo_loss</code></td><td></td></tr>
+                        <tr><td>gspo</td><td>group mean and std</td><td><code>gspo_loss</code></td><td>sequence-level ratio</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 9: How each algorithm is assembled from the functions in this section.</p>
+
+            <h3>Running it</h3>
+
+            <p><code>python rl_llm.py</code> trains the base model, the reward model, DPO, and every online algorithm in turn. Each online run uses 60 steps of 512 sampled responses (64 prompts with 8 samples each for the group methods), 2 epochs per batch for the clipped losses, a learning rate of $2\times10^{-4}$, and gradient clipping at 1.0. Accuracy is the fraction of 512 fixed held-out prompts answered correctly when sampling at temperature 1. The base model scores 0.686.</p>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr><th>Method</th><th>Described in</th><th class="num">Sampled accuracy</th><th class="num">Greedy accuracy</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>DPO (100 steps on 6,400 pairs)</td><td>Section 7</td><td class="num">0.932</td><td class="num">1.000</td></tr>
+<tr><td>PPO with a critic</td><td>Section 4</td><td class="num">0.988</td><td class="num">1.000</td></tr>
+<tr><td>REINFORCE++</td><td>Section 5</td><td class="num">0.988</td><td class="num">1.000</td></tr>
+<tr><td>ReMax</td><td>Section 5</td><td class="num">0.924</td><td class="num">1.000</td></tr>
+<tr><td>RLOO</td><td>Section 5</td><td class="num">0.947</td><td class="num">1.000</td></tr>
+<tr><td>GRPO</td><td>Section 5</td><td class="num">0.979</td><td class="num">1.000</td></tr>
+<tr><td>Dr. GRPO</td><td>Section 5</td><td class="num">0.979</td><td class="num">1.000</td></tr>
+<tr><td>DAPO</td><td>Section 6</td><td class="num">0.980</td><td class="num">1.000</td></tr>
+<tr><td>CISPO</td><td>Section 6</td><td class="num">0.980</td><td class="num">1.000</td></tr>
+<tr><td>GSPO</td><td>Section 6</td><td class="num">0.951</td><td class="num">1.000</td></tr>
+
+                    </tbody>
+                </table>
+            </div>
+            <p class="figure-caption" style="margin-top:-0.5em">Table 10: Results on the reversal task, one seed per method. Base model: 0.686 sampled, 1.000 greedy.</p>
+
+            <p>Read these numbers as a check that the code works, not as a benchmark. The task is easy, each row is a single seed, and the learning rate and step count were not tuned per method. Every method moves sampled accuracy from about 0.686 to between 0.92 and 0.99 in 60 steps, which is what a correct implementation should do. Differences of a few points between rows are within what a different seed could change. To compare algorithms properly you need a harder task, several seeds, and a tuned learning rate for each.</p>
+
+            <p>From here, useful experiments are easy to set up: set <code>beta</code> above zero for PPO and watch the KL term, shrink <code>G</code> to 2 and see how GRPO's advantages degrade, or raise <code>p_noise</code> in <code>sft_batch</code> to start RL from a weaker base.</p>
+
+
+            <h2 id="closing">Closing thoughts</h2>
+
+            <p>The field moved from "train a critic and keep the policy close" (PPO) to "compare samples against each other" (GRPO), and then spent two years patching the details: how to average over tokens, how to clip, which unit the ratio should be computed on, how to avoid training-inference mismatch. Each patch came from a failure someone observed in a long run. If you implement one of these yourself, start from the simplest version that your problem allows, and add each fix only when you see the failure it addresses.</p>
+
+            <section class="references" id="references">
+                <h2>References</h2>
+                <ol>
+                    <li>Christiano et al., <em>Deep Reinforcement Learning from Human Preferences</em>, 2017. <a href="https://arxiv.org/abs/1706.03741">arXiv:1706.03741</a></li>
+                    <li>Ouyang et al., <em>Training Language Models to Follow Instructions with Human Feedback</em> (InstructGPT), 2022. <a href="https://arxiv.org/abs/2203.02155">arXiv:2203.02155</a></li>
+                    <li>Stiennon et al., <em>Learning to Summarize from Human Feedback</em>, 2020. <a href="https://arxiv.org/abs/2009.01325">arXiv:2009.01325</a></li>
+                    <li>Li et al., <em>ReMax: A Simple, Effective, and Efficient Reinforcement Learning Method for Aligning Large Language Models</em>, 2023. <a href="https://arxiv.org/abs/2310.10505">arXiv:2310.10505</a></li>
+                    <li>Schulman et al., <em>Proximal Policy Optimization Algorithms</em>, 2017. <a href="https://arxiv.org/abs/1707.06347">arXiv:1707.06347</a></li>
+                    <li>Schulman et al., <em>High-Dimensional Continuous Control Using Generalized Advantage Estimation</em>, 2015. <a href="https://arxiv.org/abs/1506.02438">arXiv:1506.02438</a></li>
+                    <li>Williams, <em>Simple Statistical Gradient-Following Algorithms for Connectionist Reinforcement Learning</em>, Machine Learning 8, 1992. <a href="https://doi.org/10.1007/BF00992696">doi:10.1007/BF00992696</a></li>
+                    <li>Ahmadian et al., <em>Back to Basics: Revisiting REINFORCE Style Optimization for Learning from Human Feedback in LLMs</em>, 2024. <a href="https://arxiv.org/abs/2402.14740">arXiv:2402.14740</a></li>
+                    <li>Shao et al., <em>DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models</em> (GRPO), 2024. <a href="https://arxiv.org/abs/2402.03300">arXiv:2402.03300</a></li>
+                    <li>Lambert et al., <em>Tulu 3: Pushing Frontiers in Open Language Model Post-Training</em> (RLVR), 2024. <a href="https://arxiv.org/abs/2411.15124">arXiv:2411.15124</a></li>
+                    <li>Rafailov et al., <em>Direct Preference Optimization: Your Language Model is Secretly a Reward Model</em>, 2023. <a href="https://arxiv.org/abs/2305.18290">arXiv:2305.18290</a></li>
+                    <li>DeepSeek-AI, <em>DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning</em>, 2025. <a href="https://arxiv.org/abs/2501.12948">arXiv:2501.12948</a></li>
+                    <li>Yu et al., <em>DAPO: An Open-Source LLM Reinforcement Learning System at Scale</em>, 2025. <a href="https://arxiv.org/abs/2503.14476">arXiv:2503.14476</a></li>
+                    <li>Liu et al., <em>Understanding R1-Zero-Like Training: A Critical Perspective</em> (Dr. GRPO), 2025. <a href="https://arxiv.org/abs/2503.20783">arXiv:2503.20783</a></li>
+                    <li>MiniMax, <em>MiniMax-M1: Scaling Test-Time Compute Efficiently with Lightning Attention</em> (CISPO), 2025. <a href="https://arxiv.org/abs/2506.13585">arXiv:2506.13585</a></li>
+                    <li>Zheng et al., <em>Group Sequence Policy Optimization</em> (GSPO), 2025. <a href="https://arxiv.org/abs/2507.18071">arXiv:2507.18071</a></li>
+                    <li>Hu, <em>REINFORCE++: Stabilizing Critic-Free Policy Optimization with Global Advantage Normalization</em>, 2025. <a href="https://arxiv.org/abs/2501.03262">arXiv:2501.03262</a></li>
+                    <li>Khatri et al., <em>The Art of Scaling Reinforcement Learning Compute for LLMs</em> (ScaleRL), 2025. <a href="https://arxiv.org/abs/2510.13786">arXiv:2510.13786</a></li>
+                    <li>Azar et al., <em>A General Theoretical Paradigm to Understand Learning from Human Preferences</em> (IPO), 2023. <a href="https://arxiv.org/abs/2310.12036">arXiv:2310.12036</a></li>
+                    <li>Meng et al., <em>SimPO: Simple Preference Optimization with a Reference-Free Reward</em>, 2024. <a href="https://arxiv.org/abs/2405.14734">arXiv:2405.14734</a></li>
+                    <li>Ethayarajh et al., <em>KTO: Model Alignment as Prospect Theoretic Optimization</em>, 2024. <a href="https://arxiv.org/abs/2402.01306">arXiv:2402.01306</a></li>
+                    <li>Lightman et al., <em>Let's Verify Step by Step</em>, 2023. <a href="https://arxiv.org/abs/2305.20050">arXiv:2305.20050</a></li>
+                </ol>
+            </section>
+        </article>
+    </div>
+
+    <script data-goatcounter="https://mukulranjan.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>
