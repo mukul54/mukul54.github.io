@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Every street in Manhattan</title>
+<meta name="description" content="A run-by-run plan for covering every street and avenue on Manhattan Island in one unbroken line. Each of the 82 runs is about seven miles, starts where the previous one ended and finishes near a subway entrance. The page shows a zoomable street map with the selected run highlighted, a street-by-street turn list, GPX downloads and a checklist of runs done, like a running route planner or street-completion tracker.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1216);--ink:light-dark(#111418,#eef0f3);--mute:light-dark(#5d6570,#9aa3ae);--line:light-dark(#e3e6ea,#262c34);--street:light-dark(#c9ced5,#3a424d);--hot:#ff5a1f;--done:light-dark(#1f5fd1,#5d93ff);--panel:light-dark(#f3f5f7,#171b21)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;margin:0}
+button{font:600 15px Barlow,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+a.btn{display:inline-flex;align-items:center;font:600 15px Barlow,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);color:var(--ink);text-decoration:none}
+a.btn:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button.go{background:var(--hot);border-color:var(--hot);color:#fff}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+.mute{color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:#111418;color:#fff;padding:22px 0 18px}
+header h1{font-size:clamp(34px,6vw,52px)}
+header h1 span{color:var(--hot)}
+.figs{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:14px}
+.figs div{display:flex;flex-direction:column}
+.figs b{font:700 30px/1 "Barlow Condensed",sans-serif}
+.figs small{color:#aab2bc;font-size:13px}
+.prog{margin-top:16px;display:flex;align-items:center;gap:12px;font-size:14px;color:#cfd5dc}
+.bar{flex:1;height:10px;border-radius:5px;background:#2a3038;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--hot)}
+</style>
+<header>
+  <div class="wrap">
+    <a href="../index.html" style="color:#aab2bc;font-size:14px;text-decoration:none">← Back to Home</a>
+    <h1>Every street in Manhattan, <span>one unbroken line</span></h1>
+    <div class="figs">
+      <div><b id="fRuns">82</b><small>runs of about 7 miles</small></div>
+      <div><b id="fTotal">574 mi</b><small>to run in total</small></div>
+      <div><b id="fUniq">479 mi</b><small>of distinct street</small></div>
+      <div><b id="fEta">—</b><small id="fEtaL">projected finish</small></div>
+    </div>
+    <div class="prog"><div class="bar"><i id="barI"></i></div><span id="progT">0 of 82 runs done</span></div>
+  </div>
+</header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:900px){.main{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);max-width:1240px;margin:0 auto;padding:16px;gap:20px}}
+.mapbox{position:relative;height:62vh;min-height:380px;background:var(--panel);border-bottom:1px solid var(--line);overflow:hidden}
+@media(min-width:900px){.mapbox{height:calc(100vh - 32px);max-height:900px;border:1px solid var(--line);border-radius:14px;position:sticky;top:16px}}
+#map{width:100%;height:100%;touch-action:none;display:block;cursor:grab}
+#map path{fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.base path{stroke:var(--street);stroke-width:1.4}
+.base path.d{stroke:var(--done);stroke-width:1.6}
+#selp{stroke:var(--hot);stroke-width:4}
+#flow{stroke:#fff;stroke-width:2;opacity:.9}
+.mapctl{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:6px}
+.mapctl button{width:44px;padding:0;font-size:20px;background:var(--bg)}
+.legend{position:absolute;left:10px;bottom:10px;font-size:13px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 10px;display:flex;gap:12px;align-items:center}
+.legend i{display:inline-block;width:16px;height:4px;border-radius:2px;vertical-align:middle;margin-right:4px}
+</style>
+<div class="main">
+  <div class="mapbox">
+    <svg id="map" role="img" aria-label="Map of Manhattan streets with the selected run highlighted"></svg>
+    <div class="mapctl">
+      <button id="zin" aria-label="Zoom in">+</button>
+      <button id="zout" aria-label="Zoom out">−</button>
+      <button id="zall" aria-label="Show whole island" title="Whole island">⤢</button>
+    </div>
+    <div class="legend"><span><i style="background:var(--hot)"></i>this run</span><span><i style="background:var(--done)"></i>done</span><span class="mute">grid north up</span></div>
+  </div>
+
+<style>
+.panel{padding:18px 16px 8px}
+@media(min-width:900px){.panel{padding:0}}
+.nav{display:flex;gap:8px;align-items:center}
+.nav h2{font-size:40px;flex:1}
+.nav button{width:44px;padding:0;font-size:22px}
+.meta{font-size:15px;margin:2px 0 12px}
+.ends{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0 0 14px;font-size:16px}
+.ends dt{font-weight:600;color:var(--mute)}
+.ends dd{margin:0}
+.brief h3{font:700 22px/1.1 "Barlow Condensed",sans-serif;margin:6px 0 6px}
+.brief ol{margin:0 0 12px;padding-left:24px;font-size:16px}
+.brief li{padding:3px 0}
+.brief span{color:var(--mute);font-variant-numeric:tabular-nums}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.acts button[aria-pressed=true]{background:var(--done);border-color:var(--done);color:#fff}
+#msg{font-size:14px;min-height:20px;color:var(--mute)}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+ol.turns{margin:8px 0 0;padding-left:28px;font-size:15px;max-height:360px;overflow:auto}
+ol.turns li{padding:2px 0}
+ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
+</style>
+  <section class="panel" aria-live="polite">
+    <div class="nav">
+      <h2 id="rTitle">Run 1</h2>
+      <button id="prev" aria-label="Previous run">‹</button>
+      <button id="next" aria-label="Next run">›</button>
+    </div>
+    <div class="meta mute" id="rMeta">Loading the route…</div>
+    <dl class="ends">
+      <dt>Start</dt><dd id="rStart">—</dd>
+      <dt>Finish</dt><dd id="rEnd">—</dd>
+      <dt>Subway</dt><dd id="rSub">—</dd>
+    </dl>
+    <div class="acts">
+      <button id="done" aria-pressed="false">Mark as done</button>
+      <button id="play" class="go">Play route</button>
+      <a id="gpx" class="btn" href="#" download>Download GPX</a>
+    </div>
+    <div id="msg"></div>
+    <div class="brief"><h3>The run in brief</h3><ol id="brief"></ol></div>
+    <details id="turnsD">
+      <summary id="turnsS">Street by street</summary>
+      <ol class="turns" id="turns"></ol>
+    </details>
+  </section>
+</div>
+
+<style>
+.runs{padding-top:26px;padding-bottom:10px}
+.runs h2{font-size:32px;margin-bottom:4px}
+.pace{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 16px;font-size:15px}
+.pace select{font:16px Barlow,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:8px}
+.list button{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;text-align:left;height:auto;min-height:56px;padding:8px 12px;font-weight:400}
+.list b{font:700 24px/1 "Barlow Condensed",sans-serif}
+.list .t{font-size:14px;line-height:1.3}
+.list .m{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.list button.d{border-color:var(--done)}
+.list button.d b{color:var(--done)}
+.list button.s{border-color:var(--hot);box-shadow:0 0 0 1px var(--hot) inset}
+</style>
+<section class="runs wrap">
+  <h2 id="allH">All 82 runs</h2>
+  <p class="mute" style="margin:0">Downtown first, then the west side up to Inwood, then the east side back down to Union Square. Every street and avenue is run end to end, and each run starts at the corner where the last one finished.</p>
+  <div class="pace">
+    <label for="rate">Your pace</label>
+    <select id="rate"><option value="3">3 runs a week</option><option value="3.5" selected>3–4 runs a week</option><option value="4">4 runs a week</option></select>
+    <span id="paceT" class="mute"></span>
+  </div>
+  <div class="list" id="list"></div>
+</section>
+
+<style>
+.notes{border-top:1px solid var(--line);margin-top:30px;padding-top:22px;padding-bottom:40px;font-size:15px}
+.notes h2{font-size:26px;margin-bottom:8px}
+.notes ul{padding-left:20px;margin:6px 0}
+.notes li{margin:4px 0}
+</style>
+<section class="notes wrap">
+  <h2>What counts, and how the route was built</h2>
+  <ul>
+    <li>Covers every public street, avenue and named pedestrian street on Manhattan Island: about 479 miles. Roosevelt, Randall's and Governors Islands and Marble Hill are left out.</li>
+    <li>Left out because you can't run them: the FDR, Harlem River Drive, Henry Hudson Parkway and other expressways, tunnels, the river bridges, and the Central Park transverses. The park loop is a path, not a street, so it's left out too.</li>
+    <li>Where an avenue is split into two roadways (Park Ave, upper Broadway, Houston, Delancey), it counts once. Run whichever side you like.</li>
+    <li>Every avenue and street is run from one end to the other in one go: avenue runs like 1st Ave uptown, and zigzags across the side streets. The 574-mile total includes about 95 miles of repeats at dead ends and between streets.</li>
+    <li>Each run finishes at a street corner close to a subway entrance, usually at the end of an avenue or street. Half finish within about 270 ft of an entrance; the furthest is about a quarter mile away.</li>
+    <li>Your ticks are saved in this browser only. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 82 GPX files (.zip)</a>.</li>
+  </ul>
+  <p class="mute">Street data © OpenStreetMap contributors (ODbL), downloaded December 2026. Streets change: if one is closed for construction, skip it and come back for it later.</p>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const A = 29 * Math.PI / 180, CA = Math.cos(A), SA = Math.sin(A);
+let RUNS = [], cur = 0, done = new Set();
+const map = $('map');
+let vb = {x: 0, y: 0, w: 1, h: 1}, full = null;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const short = s => s.replace(/\bStreet\b/g, 'St').replace(/\bAvenue\b/g, 'Ave').replace(/\bBoulevard\b/g, 'Blvd').replace(/\bPlace\b/g, 'Pl').replace(/\bDrive\b/g, 'Dr').replace(/\b(West|East) (?=\d)/g, m => m[0] + ' ');
+
+function proj(lat, lon) {
+  const mx = (lon + 73.97) * 84330, my = (lat - 40.78) * 110540;
+  return [mx * CA - my * SA, -(mx * SA + my * CA)];
+}
+
+function setVB(v) {
+  vb = v;
+  map.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
+  const upp = Math.max(v.w / map.clientWidth, v.h / map.clientHeight);
+  for (const c of map.querySelectorAll('circle.mk')) c.setAttribute('r', (c.dataset.r || 7) * upp);
+  const fl = $('flow');
+  if (fl) { fl.setAttribute('stroke-dasharray', `${4 * upp} ${16 * upp}`); flowUnit = upp; }
+}
+function fitBox(b, animate) {
+  const cw = map.clientWidth || 360, ch = map.clientHeight || 500, pad = 0.12;
+  let w = (b[2] - b[0]) * (1 + pad * 2) + 60, h = (b[3] - b[1]) * (1 + pad * 2) + 60;
+  if (w / h > cw / ch) h = w * ch / cw; else w = h * cw / ch;
+  const t = {x: (b[0] + b[2]) / 2 - w / 2, y: (b[1] + b[3]) / 2 - h / 2, w, h};
+  if (!animate || matchMedia('(prefers-reduced-motion:reduce)').matches) return setVB(t);
+  const s = {...vb}, t0 = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - t0) / 380), e = 1 - (1 - k) ** 3;
+    setVB({x: s.x + (t.x - s.x) * e, y: s.y + (t.y - s.y) * e, w: s.w + (t.w - s.w) * e, h: s.h + (t.h - s.h) * e});
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function zoomAt(f, px, py) {
+  const r = map.getBoundingClientRect(), upp = Math.max(vb.w / r.width, vb.h / r.height);
+  const ox = vb.x + (vb.w - r.width * upp) / 2, oy = vb.y + (vb.h - r.height * upp) / 2;
+  const wx = ox + (px - r.left) * upp, wy = oy + (py - r.top) * upp;
+  const w = Math.max(150, Math.min(full.w * 1.5, vb.w * f)), k = w / vb.w;
+  setVB({x: wx - (wx - vb.x) * k, y: wy - (wy - vb.y) * k, w, h: vb.h * k});
+}
+
+// pan and pinch
+const ptrs = new Map(); let pinch0 = null;
+map.addEventListener('pointerdown', e => { map.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); pinch0 = null; });
+map.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) {
+    const upp = Math.max(vb.w / map.clientWidth, vb.h / map.clientHeight);
+    setVB({...vb, x: vb.x - (e.clientX - prev[0]) * upp, y: vb.y - (e.clientY - prev[1]) * upp});
+  } else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (pinch0) zoomAt(pinch0 / d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+    pinch0 = d;
+  }
+});
+const up = e => { ptrs.delete(e.pointerId); pinch0 = null; };
+map.addEventListener('pointerup', up); map.addEventListener('pointercancel', up);
+map.addEventListener('wheel', e => { e.preventDefault(); zoomAt(Math.exp(e.deltaY * 0.0015), e.clientX, e.clientY); }, {passive: false});
+const center = () => { const r = map.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+$('zin').onclick = () => zoomAt(0.6, ...center());
+$('zout').onclick = () => zoomAt(1.6, ...center());
+$('zall').onclick = () => fitBox(full.b, true);
+
+// moving dashes show direction
+let flowUnit = 1, flowOff = 0, flowOn = !matchMedia('(prefers-reduced-motion:reduce)').matches;
+function flowTick() {
+  const fl = $('flow');
+  if (fl && !document.hidden) { flowOff -= 0.6 * flowUnit; fl.setAttribute('stroke-dashoffset', flowOff); }
+  if (flowOn) requestAnimationFrame(flowTick);
+}
+
+function draw() {
+  const base = RUNS.map(r => `<path data-n="${r.n}" d="${r.d}"/>`).join('');
+  map.innerHTML = `<g class="base">${base}</g><path id="selp"/><path id="flow"/>` +
+    `<circle class="mk" id="mS" data-r="8" fill="#111418" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
+    `<circle class="mk" id="mE" data-r="8" fill="#ff5a1f" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
+    `<circle class="mk" id="mP" data-r="7" fill="#fff" stroke="#ff5a1f" stroke-width="3" vector-effect="non-scaling-stroke" visibility="hidden"/>`;
+}
+function paintDone() {
+  for (const p of map.querySelectorAll('.base path')) p.classList.toggle('d', done.has(+p.dataset.n));
+  const n = done.size, mi = RUNS.filter(r => done.has(r.n)).reduce((s, r) => s + r.mi, 0);
+  $('barI').style.width = (100 * n / RUNS.length) + '%';
+  $('progT').textContent = `${n} of ${RUNS.length} runs done · ${mi.toFixed(0)} mi`;
+  for (const b of $('list').children) b.classList.toggle('d', done.has(+b.dataset.n));
+  $('done').setAttribute('aria-pressed', done.has(RUNS[cur].n));
+  $('done').textContent = done.has(RUNS[cur].n) ? 'Done ✓' : 'Mark as done';
+  pace();
+}
+function pace() {
+  const rate = +$('rate').value, left = RUNS.length - done.size;
+  const weeks = left / rate, d = new Date(); d.setDate(d.getDate() + Math.ceil(weeks * 7));
+  const when = d.toLocaleDateString(undefined, {month: 'short', year: 'numeric'});
+  $('fEta').textContent = left ? when : 'Finished';
+  $('paceT').textContent = left ? `${left} runs left · about ${Math.round(weeks)} weeks · finish around ${when}` : 'Every street done.';
+}
+
+function select(i, animate = true) {
+  stopPlay();
+  cur = Math.max(0, Math.min(RUNS.length - 1, i));
+  const r = RUNS[cur];
+  $('selp').setAttribute('d', r.d); $('flow').setAttribute('d', r.d);
+  const [sx, sy] = r.xy[0], [ex, ey] = r.xy[r.xy.length - 1];
+  $('mS').setAttribute('cx', sx); $('mS').setAttribute('cy', sy);
+  $('mE').setAttribute('cx', ex); $('mE').setAttribute('cy', ey);
+  $('rTitle').textContent = `Run ${r.n}`;
+  $('rMeta').textContent = `${r.mi.toFixed(1)} mi · ${r.new.toFixed(1)} mi of it new street`;
+  $('rStart').textContent = short(r.start);
+  $('rEnd').textContent = short(r.end);
+  $('rSub').textContent = r.n === RUNS.length ? `${r.station} station is the nearest (the last run ends by the East River)` : `${r.station} station · entrance ${r.walk < 40 ? 'right at the corner' : `about ${Math.round(r.walk * 3.281 / 10) * 10}\u00a0ft away`}`;
+  $('turnsS').textContent = `Street by street (${r.turns.length} turns)`;
+  const say = ([nm, mi, dr]) => `${dr ? esc(cap(dr)) + ' on ' : ''}${esc(short(nm))} <span>${mi.toFixed(2)} mi</span>`;
+  $('turns').innerHTML = r.turns.map(t => `<li>${say(t)}</li>`).join('');
+  const big = r.turns.filter(t => t[1] >= 0.45);
+  $('brief').innerHTML = (big.length ? big : r.turns.slice(0, 5)).map(t => `<li>${say(t)}</li>`).join('') + (big.length ? `<li class="mute">plus ${r.turns.length - big.length} short connecting stretches</li>` : '');
+  $('prev').disabled = cur === 0; $('next').disabled = cur === RUNS.length - 1;
+  for (const b of $('list').children) b.classList.toggle('s', +b.dataset.n === r.n);
+  $('msg').textContent = '';
+  const nn = String(r.n).padStart(2, '0');
+  $('gpx').href = `gpx/run_${nn}.gpx`; $('gpx').setAttribute('download', `manhattan-run-${nn}.gpx`);
+  if (location.hash !== '#run-' + r.n) history.replaceState(null, '', '#run-' + r.n);
+  paintDone();
+  fitBox(r.b, animate);
+}
+
+// play a dot along the run
+let playing = 0;
+function stopPlay() { playing = 0; $('mP').setAttribute('visibility', 'hidden'); $('play').textContent = 'Play route'; }
+$('play').onclick = () => {
+  if (playing) return stopPlay();
+  const p = $('selp'), L = p.getTotalLength(), t0 = performance.now(), dur = 24000, id = ++playing;
+  const mk = $('mP'); mk.setAttribute('visibility', 'visible'); $('play').textContent = 'Stop';
+  const step = now => {
+    if (playing !== id) return;
+    const k = Math.min(1, (now - t0) / dur), pt = p.getPointAtLength(L * k);
+    mk.setAttribute('cx', pt.x); mk.setAttribute('cy', pt.y);
+    if (k < 1) requestAnimationFrame(step); else stopPlay();
+  };
+  requestAnimationFrame(step);
+};
+
+$('prev').onclick = () => select(cur - 1);
+$('next').onclick = () => select(cur + 1);
+$('rate').onchange = pace;
+addEventListener('hashchange', () => { const m = location.hash.match(/^#run-(\d+)$/); if (m && +m[1] - 1 !== cur) select(+m[1] - 1); });
+addEventListener('keydown', e => { if (e.target.tagName === 'SELECT') return; if (e.key === 'ArrowLeft') select(cur - 1); if (e.key === 'ArrowRight') select(cur + 1); });
+
+$('done').onclick = () => {
+  const n = RUNS[cur].n, on = !done.has(n);
+  if (on) done.add(n); else done.delete(n);
+  paintDone();
+  try { localStorage.setItem('mes-done', JSON.stringify([...done])); } catch (e) {}
+};
+
+async function boot() {
+  try { JSON.parse(localStorage.getItem('mes-done') || '[]').forEach(n => done.add(n)); } catch (e) {}
+  const res = await fetch('runs.json'); const data = await res.json();
+  let bx = [1e9, 1e9, -1e9, -1e9];
+  RUNS = data.runs.map(r => {
+    const xy = []; let b = [1e9, 1e9, -1e9, -1e9];
+    for (let i = 0; i < r.p.length; i += 2) {
+      const [x, y] = proj(r.p[i], r.p[i + 1]); xy.push([x, y]);
+      b = [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)];
+    }
+    bx = [Math.min(bx[0], b[0]), Math.min(bx[1], b[1]), Math.max(bx[2], b[2]), Math.max(bx[3], b[3])];
+    return {...r, xy, b, d: 'M' + xy.map(([x, y]) => `${x.toFixed(0)} ${y.toFixed(0)}`).join('L')};
+  });
+  full = {b: bx, w: bx[2] - bx[0]};
+  $('fRuns').textContent = RUNS.length; $('allH').textContent = `All ${RUNS.length} runs`;
+  $('fTotal').textContent = Math.round(data.total) + ' mi';
+  $('fUniq').textContent = Math.round(data.unique) + ' mi';
+  $('list').innerHTML = RUNS.map(r => `<button data-n="${r.n}"><b>${r.n}</b><span class="t">${esc(short(r.start))} → ${esc(short(r.end))}</span><span class="m">${r.mi.toFixed(1)} mi</span></button>`).join('');
+  $('list').onclick = e => { const b = e.target.closest('button'); if (b) { select(+b.dataset.n - 1); scrollTo({top: 0, behavior: 'smooth'}); } };
+  draw();
+  fitBox(full.b, false);
+  const m = location.hash.match(/^#run-(\d+)$/);
+  const firstOpen = RUNS.findIndex(r => !done.has(r.n));
+  select(m ? +m[1] - 1 : Math.max(0, firstOpen), false);
+  if (flowOn) requestAnimationFrame(flowTick);
+  new ResizeObserver(() => setVB(vb)).observe(map);
+}
+
+boot().catch(() => { $('rMeta').textContent = 'The route data did not load. Reload the page to try again.'; });
+}
+</script>
+</body>
+</html>
