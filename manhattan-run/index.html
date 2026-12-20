@@ -114,7 +114,7 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
       <dt>Subway</dt><dd id="rSub">—</dd>
     </dl>
     <div class="acts">
-      <button id="done" aria-pressed="false">Mark as done</button>
+      <button id="done" aria-pressed="false" hidden>Mark as done</button>
       <button id="play" class="go">Play route</button>
       <a id="gpx" class="btn" href="#" download>Download GPX</a>
     </div>
@@ -153,6 +153,14 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
 </section>
 
 <style>
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);max-width:min(460px,92vw);padding:20px}
+dialog::backdrop{background:rgb(0 0 0/.5)}
+dialog h3{font:700 26px/1.1 "Barlow Condensed",sans-serif;margin:0 0 8px}
+dialog ol{padding-left:20px;font-size:15px;margin:8px 0}
+dialog input{width:100%;font:16px Barlow,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 12px;margin:8px 0}
+dialog .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+#ownerMsg{font-size:14px;color:var(--mute);min-height:20px}
+.linkbtn{border:0;background:none;padding:0;min-height:44px;color:var(--mute);text-decoration:underline;font:inherit;font-size:14px}
 .notes{border-top:1px solid var(--line);margin-top:30px;padding-top:22px;padding-bottom:40px;font-size:15px}
 .notes h2{font-size:26px;margin-bottom:8px}
 .notes ul{padding-left:20px;margin:6px 0}
@@ -166,17 +174,41 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
     <li>Where an avenue is split into two roadways (Park Ave, upper Broadway, Houston, Delancey), it counts once. Run whichever side you like.</li>
     <li>Every avenue and street is run from one end to the other in one go: avenue runs like 1st Ave uptown, and zigzags across the side streets. The 574-mile total includes about 95 miles of repeats at dead ends and between streets.</li>
     <li>Each run finishes at a street corner close to a subway entrance, usually at the end of an avenue or street. Half finish within about 270 ft of an entrance; the furthest is about a quarter mile away.</li>
-    <li>Your ticks are saved in this browser only. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 82 GPX files (.zip)</a>.</li>
+    <li>Runs marked in blue are ones I've finished. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 82 GPX files (.zip)</a>.</li>
   </ul>
   <p class="mute">Street data © OpenStreetMap contributors (ODbL), downloaded December 2026. Streets change: if one is closed for construction, skip it and come back for it later.</p>
+  <button class="linkbtn" id="ownerOpen">Owner sign-in</button>
 </section>
+
+<dialog id="owner">
+  <h3>Owner sign-in</h3>
+  <p style="margin:0;font-size:15px">Marking runs as done saves to this site's GitHub repository, so it needs a GitHub token that can write to it. The token stays in this browser only.</p>
+  <ol>
+    <li>On GitHub, open Settings → Developer settings → Personal access tokens → Fine-grained tokens, and generate a new token.</li>
+    <li>Under repository access, choose only <b>mukul54.github.io</b>. Under permissions, set <b>Contents</b> to read and write.</li>
+    <li>Paste it here.</li>
+  </ol>
+  <form id="ownerForm">
+    <label for="tok" style="font-weight:600">GitHub token</label>
+    <input id="tok" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+    <div id="ownerMsg"></div>
+    <div class="row">
+      <button type="submit" class="go" id="tokSave">Sign in</button>
+      <button type="button" id="tokForget">Sign out on this browser</button>
+      <button type="button" id="tokClose">Close</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 {
 const $ = id => document.getElementById(id);
 const NS = 'http://www.w3.org/2000/svg';
 const A = 29 * Math.PI / 180, CA = Math.cos(A), SA = Math.sin(A);
-let RUNS = [], cur = 0, done = new Set();
+let RUNS = [], cur = 0, done = new Set(), doneDates = {};
+const REPO = 'mukul54/mukul54.github.io', FILE = 'manhattan-run/progress.json';
+const API = `https://api.github.com/repos/${REPO}/contents/${FILE}`;
+let token = null, sha = null, busy = false;
 const map = $('map');
 let vb = {x: 0, y: 0, w: 1, h: 1}, full = null;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -262,6 +294,8 @@ function paintDone() {
   $('barI').style.width = (100 * n / RUNS.length) + '%';
   $('progT').textContent = `${n} of ${RUNS.length} runs done · ${mi.toFixed(0)} mi`;
   for (const b of $('list').children) b.classList.toggle('d', done.has(+b.dataset.n));
+  const rc = RUNS[cur], fin = doneDates[rc.n];
+  $('rMeta').textContent = `${rc.mi.toFixed(1)} mi · ${rc.new.toFixed(1)} mi of it new street` + (fin ? ` · run on ${fmtDate(fin)}` : '');
   $('done').setAttribute('aria-pressed', done.has(RUNS[cur].n));
   $('done').textContent = done.has(RUNS[cur].n) ? 'Done ✓' : 'Mark as done';
   pace();
@@ -283,7 +317,6 @@ function select(i, animate = true) {
   $('mS').setAttribute('cx', sx); $('mS').setAttribute('cy', sy);
   $('mE').setAttribute('cx', ex); $('mE').setAttribute('cy', ey);
   $('rTitle').textContent = `Run ${r.n}`;
-  $('rMeta').textContent = `${r.mi.toFixed(1)} mi · ${r.new.toFixed(1)} mi of it new street`;
   $('rStart').textContent = short(r.start);
   $('rEnd').textContent = short(r.end);
   $('rSub').textContent = r.n === RUNS.length ? `${r.station} station is the nearest (the last run ends by the East River)` : `${r.station} station · entrance ${r.walk < 40 ? 'right at the corner' : `about ${Math.round(r.walk * 3.281 / 10) * 10}\u00a0ft away`}`;
@@ -324,15 +357,98 @@ $('rate').onchange = pace;
 addEventListener('hashchange', () => { const m = location.hash.match(/^#run-(\d+)$/); if (m && +m[1] - 1 !== cur) select(+m[1] - 1); });
 addEventListener('keydown', e => { if (e.target.tagName === 'SELECT') return; if (e.key === 'ArrowLeft') select(cur - 1); if (e.key === 'ArrowRight') select(cur + 1); });
 
-$('done').onclick = () => {
-  const n = RUNS[cur].n, on = !done.has(n);
-  if (on) done.add(n); else done.delete(n);
+function fmtDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}) : '';
+}
+function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function setProgress(obj) {
+  const src = obj && obj.done && typeof obj.done === 'object' ? obj.done : {};
+  doneDates = {};
+  for (const [k, v] of Object.entries(src)) { const n = parseInt(k, 10); if (n > 0) doneDates[n] = String(v); }
+  done = new Set(Object.keys(doneDates).map(Number));
+}
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0)));
+const b64enc = s => { let t = ''; for (const x of new TextEncoder().encode(s)) t += String.fromCharCode(x); return btoa(t); };
+const ghHeaders = () => ({Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'});
+async function loadPublic() {
+  const r = await fetch('progress.json?t=' + Date.now(), {cache: 'no-store'});
+  if (r.ok) setProgress(await r.json());
+}
+async function ghGet() {
+  const r = await fetch(API + '?ref=main&t=' + Date.now(), {headers: ghHeaders(), cache: 'no-store'});
+  if (!r.ok) throw r.status;
+  const j = await r.json(); sha = j.sha; setProgress(JSON.parse(b64dec(j.content)));
+}
+async function ghCanWrite() {
+  const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers: ghHeaders(), cache: 'no-store'});
+  if (!r.ok) throw r.status;
+  const j = await r.json(); return !!(j.permissions && j.permissions.push);
+}
+async function ghPut(message) {
+  const sorted = Object.fromEntries(Object.keys(doneDates).map(Number).sort((a, b) => a - b).map(n => [String(n), doneDates[n]]));
+  const body = JSON.stringify({done: sorted}, null, 2) + '\n';
+  const r = await fetch(API, {method: 'PUT', headers: {...ghHeaders(), 'Content-Type': 'application/json'},
+    body: JSON.stringify({message, content: b64enc(body), sha, branch: 'main'})});
+  if (!r.ok) throw r.status;
+  sha = (await r.json()).content.sha;
+}
+function ownerMode(on) {
+  $('done').hidden = !on;
+  $('ownerOpen').textContent = on ? 'Owner: signed in' : 'Owner sign-in';
+}
+$('done').onclick = async () => {
+  if (!token || busy) return;
+  busy = true; $('done').disabled = true;
+  const n = RUNS[cur].n;
+  try {
+    await ghGet();
+    const on = !(n in doneDates);
+    if (on) doneDates[n] = today(); else delete doneDates[n];
+    await ghPut(on ? `Run ${n} done` : `Run ${n} unmarked`);
+    done = new Set(Object.keys(doneDates).map(Number));
+    $('msg').textContent = on ? `Run ${n} saved as done. Visitors will see it within a few minutes.` : `Run ${n} unmarked.`;
+  } catch (e) {
+    $('msg').textContent = e === 401 || e === 403 ? 'GitHub didn’t accept the token. It may have expired: sign in again below.'
+      : e === 409 ? 'The progress file changed at the same moment. Tap again.' : 'Couldn’t save. Check your connection and try again.';
+    try { await ghGet(); } catch (e2) {}
+  }
   paintDone();
-  try { localStorage.setItem('mes-done', JSON.stringify([...done])); } catch (e) {}
+  busy = false; $('done').disabled = false;
+};
+
+// owner sign-in
+$('ownerOpen').onclick = () => { $('ownerMsg').textContent = token ? 'Signed in on this browser.' : ''; $('tok').value = ''; $('owner').showModal(); };
+$('tokClose').onclick = () => $('owner').close();
+$('tokForget').onclick = () => {
+  token = null; try { localStorage.removeItem('mes-gh-token'); } catch (e) {}
+  ownerMode(false); $('ownerMsg').textContent = 'Signed out. The token is no longer stored in this browser.';
+};
+$('ownerForm').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('tok').value.trim();
+  if (!t) return;
+  $('ownerMsg').textContent = 'Checking with GitHub…';
+  token = t;
+  try {
+    if (!(await ghCanWrite())) throw 'ro';
+    await ghGet();
+    try { localStorage.setItem('mes-gh-token', t); } catch (e2) {}
+    $('tok').value = '';
+    ownerMode(true); paintDone();
+    $('ownerMsg').textContent = 'Signed in. “Mark as done” now shows on every run.';
+    setTimeout(() => $('owner').close(), 900);
+  } catch (err) {
+    token = null; ownerMode(false);
+    $('ownerMsg').textContent = err === 'ro' ? 'That token can read the repository but can’t write to it. Give it Contents: read and write.'
+      : err === 401 ? 'GitHub didn’t accept that token.' : 'That token doesn’t have access to mukul54.github.io.';
+  }
 };
 
 async function boot() {
-  try { JSON.parse(localStorage.getItem('mes-done') || '[]').forEach(n => done.add(n)); } catch (e) {}
+  try { localStorage.removeItem('mes-done'); token = localStorage.getItem('mes-gh-token'); } catch (e) {}
+  if (token) { try { await ghGet(); ownerMode(true); } catch (e) { token = null; } }
+  if (!token) { try { await loadPublic(); } catch (e) {} }
   const res = await fetch('runs.json'); const data = await res.json();
   let bx = [1e9, 1e9, -1e9, -1e9];
   RUNS = data.runs.map(r => {
