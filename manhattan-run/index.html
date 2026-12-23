@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Every street in Manhattan</title>
-<meta name="description" content="A run-by-run plan for covering every street and avenue on Manhattan Island in one unbroken line. Each of the 82 runs is about seven miles, starts where the previous one ended and finishes near a subway entrance. The page shows a zoomable street map with the selected run highlighted, a street-by-street turn list, GPX downloads and a checklist of runs done, like a running route planner or street-completion tracker.">
+<meta name="description" content="A run-by-run plan for covering every street and avenue on Manhattan Island in one unbroken line. It runs the avenues one after another first, then downtown, then the numbered streets in order. Each of the 87 runs is about seven miles and starts where the previous one ended. The page shows a zoomable street map with the selected run highlighted, numbered directions, GPX downloads and a checklist of runs done, like a running route planner or street-completion tracker.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -42,12 +42,12 @@ header h1 span{color:var(--hot)}
     <a href="../index.html" style="color:#aab2bc;font-size:14px;text-decoration:none">← Back to Home</a>
     <h1>Every street in Manhattan, <span>one unbroken line</span></h1>
     <div class="figs">
-      <div><b id="fRuns">82</b><small>runs of about 7 miles</small></div>
-      <div><b id="fTotal">574 mi</b><small>to run in total</small></div>
-      <div><b id="fUniq">479 mi</b><small>of distinct street</small></div>
+      <div><b id="fRuns">87</b><small>runs of about 7 miles</small></div>
+      <div><b id="fTotal">614 mi</b><small>to run in total</small></div>
+      <div><b id="fUniq">483 mi</b><small>of distinct street</small></div>
       <div><b id="fEta">—</b><small id="fEtaL">projected finish</small></div>
     </div>
-    <div class="prog"><div class="bar"><i id="barI"></i></div><span id="progT">0 of 82 runs done</span></div>
+    <div class="prog"><div class="bar"><i id="barI"></i></div><span id="progT">0 of 87 runs done</span></div>
   </div>
 </header>
 
@@ -61,6 +61,8 @@ header h1 span{color:var(--hot)}
 .base path{stroke:var(--street);stroke-width:1.4}
 .base path.d{stroke:var(--done);stroke-width:1.6}
 #selp{stroke:var(--hot);stroke-width:4}
+#nums circle{fill:var(--bg);stroke:var(--hot);stroke-width:2}
+#nums text{font:700 11px Barlow,sans-serif;fill:var(--ink);text-anchor:middle;dominant-baseline:central}
 #flow{stroke:#fff;stroke-width:2;opacity:.9}
 .mapctl{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:6px}
 .mapctl button{width:44px;padding:0;font-size:20px;background:var(--bg)}
@@ -88,6 +90,9 @@ header h1 span{color:var(--hot)}
 .ends{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0 0 14px;font-size:16px}
 .ends dt{font-weight:600;color:var(--mute)}
 .ends dd{margin:0}
+.sub{font:600 20px/1.25 Barlow,sans-serif;margin:4px 0 0}
+.brief small{display:block;font-size:14px;color:var(--mute)}
+.brief li.j{list-style:none;color:var(--mute);font-size:15px}
 .brief h3{font:700 22px/1.1 "Barlow Condensed",sans-serif;margin:6px 0 6px}
 .brief ol{margin:0 0 12px;padding-left:24px;font-size:16px}
 .brief li{padding:3px 0}
@@ -107,6 +112,7 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
       <button id="prev" aria-label="Previous run">‹</button>
       <button id="next" aria-label="Next run">›</button>
     </div>
+    <div class="sub" id="rSubT"></div>
     <div class="meta mute" id="rMeta">Loading the route…</div>
     <dl class="ends">
       <dt>Start</dt><dd id="rStart">—</dd>
@@ -119,9 +125,9 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
       <a id="gpx" class="btn" href="#" download>Download GPX</a>
     </div>
     <div id="msg"></div>
-    <div class="brief"><h3>The run in brief</h3><ol id="brief"></ol></div>
+    <div class="brief"><h3>Directions</h3><ol id="brief"></ol></div>
     <details id="turnsD">
-      <summary id="turnsS">Street by street</summary>
+      <summary id="turnsS">Every turn</summary>
       <ol class="turns" id="turns"></ol>
     </details>
   </section>
@@ -133,6 +139,8 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
 .pace{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 16px;font-size:15px}
 .pace select{font:16px Barlow,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px}
 .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:8px}
+.list h3{grid-column:1/-1;font:700 24px/1.1 "Barlow Condensed",sans-serif;margin:18px 0 2px}
+.list .t small{display:block;color:var(--mute);font-size:13px}
 .list button{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;text-align:left;height:auto;min-height:56px;padding:8px 12px;font-weight:400}
 .list b{font:700 24px/1 "Barlow Condensed",sans-serif}
 .list .t{font-size:14px;line-height:1.3}
@@ -142,8 +150,8 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
 .list button.s{border-color:var(--hot);box-shadow:0 0 0 1px var(--hot) inset}
 </style>
 <section class="runs wrap">
-  <h2 id="allH">All 82 runs</h2>
-  <p class="mute" style="margin:0">Downtown first, then the west side up to Inwood, then the east side back down to Union Square. Every street and avenue is run end to end, and each run starts at the corner where the last one finished.</p>
+  <h2 id="allH">All 87 runs</h2>
+  <p class="mute" style="margin:0">Avenues first, one after another from 1st Ave across to Broadway. Then downtown, one neighborhood at a time. Then the numbered streets in order: 1st to 59th, up the east side, and back down the west side.</p>
   <div class="pace">
     <label for="rate">Your pace</label>
     <select id="rate"><option value="3">3 runs a week</option><option value="3.5" selected>3–4 runs a week</option><option value="4">4 runs a week</option></select>
@@ -169,12 +177,14 @@ dialog .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 <section class="notes wrap">
   <h2>What counts, and how the route was built</h2>
   <ul>
-    <li>Covers every public street, avenue and named pedestrian street on Manhattan Island: about 479 miles. Roosevelt, Randall's and Governors Islands and Marble Hill are left out.</li>
-    <li>Left out because you can't run them: the FDR, Harlem River Drive, Henry Hudson Parkway and other expressways, tunnels, the river bridges, and the Central Park transverses. The park loop is a path, not a street, so it's left out too.</li>
-    <li>Where an avenue is split into two roadways (Park Ave, upper Broadway, Houston, Delancey), it counts once. Run whichever side you like.</li>
-    <li>Every avenue and street is run from one end to the other in one go: avenue runs like 1st Ave uptown, and zigzags across the side streets. The 574-mile total includes about 95 miles of repeats at dead ends and between streets.</li>
-    <li>Each run finishes at a street corner close to a subway entrance, usually at the end of an avenue or street. Half finish within about 270 ft of an entrance; the furthest is about a quarter mile away.</li>
-    <li>Runs marked in blue are ones I've finished. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 82 GPX files (.zip)</a>.</li>
+    <li>Covers the public streets and avenues of Manhattan Island: about 483 miles. Roosevelt, Randall's and Governors Islands and Marble Hill are left out.</li>
+    <li>The order is chosen to be easy to follow, not to be the shortest. The 614-mile total includes about 131 miles of repeats, mostly the short hop from the end of one street to the start of the next.</li>
+    <li>Left out because they aren't for runners: the FDR, Harlem River Drive and their ramps and service roads, the Henry Hudson Parkway, tunnels and their approaches, the river bridges and the Central Park transverses. The Central Park loop isn't a street, so it isn't counted.</li>
+    <li>West St, 12th Ave and South St are busy roads. Run them on the waterfront path or sidewalk alongside.</li>
+    <li>Where a street has two roadways side by side, such as Park Ave, upper Broadway or parts of Riverside Dr, it counts once. Run whichever side you like.</li>
+    <li>Short lanes and dead ends are out-and-back side trips from the street they touch, listed under that street.</li>
+    <li>Half the runs finish within about 100 ft of a subway entrance. The last run ends farthest from one, about 0.4 miles.</li>
+    <li>Runs marked in blue are ones I've finished. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 87 GPX files (.zip)</a>.</li>
   </ul>
   <p class="mute">Street data © OpenStreetMap contributors (ODbL), downloaded December 2026. Streets change: if one is closed for construction, skip it and come back for it later.</p>
   <button class="linkbtn" id="ownerOpen">Owner sign-in</button>
@@ -225,6 +235,7 @@ function setVB(v) {
   map.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
   const upp = Math.max(v.w / map.clientWidth, v.h / map.clientHeight);
   for (const c of map.querySelectorAll('circle.mk')) c.setAttribute('r', (c.dataset.r || 7) * upp);
+  for (const g of map.querySelectorAll('#nums g')) g.setAttribute('transform', `translate(${g.dataset.x} ${g.dataset.y}) scale(${upp})`);
   const fl = $('flow');
   if (fl) { fl.setAttribute('stroke-dasharray', `${4 * upp} ${16 * upp}`); flowUnit = upp; }
 }
@@ -283,7 +294,7 @@ function flowTick() {
 
 function draw() {
   const base = RUNS.map(r => `<path data-n="${r.n}" d="${r.d}"/>`).join('');
-  map.innerHTML = `<g class="base">${base}</g><path id="selp"/><path id="flow"/>` +
+  map.innerHTML = `<g class="base">${base}</g><path id="selp"/><path id="flow"/><g id="nums"></g>` +
     `<circle class="mk" id="mS" data-r="8" fill="#111418" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
     `<circle class="mk" id="mE" data-r="8" fill="#ff5a1f" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
     `<circle class="mk" id="mP" data-r="7" fill="#fff" stroke="#ff5a1f" stroke-width="3" vector-effect="non-scaling-stroke" visibility="hidden"/>`;
@@ -293,7 +304,7 @@ function paintDone() {
   const n = done.size, mi = RUNS.filter(r => done.has(r.n)).reduce((s, r) => s + r.mi, 0);
   $('barI').style.width = (100 * n / RUNS.length) + '%';
   $('progT').textContent = `${n} of ${RUNS.length} runs done · ${mi.toFixed(0)} mi`;
-  for (const b of $('list').children) b.classList.toggle('d', done.has(+b.dataset.n));
+  for (const b of $('list').querySelectorAll('button')) b.classList.toggle('d', done.has(+b.dataset.n));
   const rc = RUNS[cur], fin = doneDates[rc.n];
   $('rMeta').textContent = `${rc.mi.toFixed(1)} mi · ${rc.new.toFixed(1)} mi of it new street` + (fin ? ` · run on ${fmtDate(fin)}` : '');
   $('done').setAttribute('aria-pressed', done.has(RUNS[cur].n));
@@ -319,14 +330,21 @@ function select(i, animate = true) {
   $('rTitle').textContent = `Run ${r.n}`;
   $('rStart').textContent = short(r.start);
   $('rEnd').textContent = short(r.end);
-  $('rSub').textContent = r.n === RUNS.length ? `${r.station} station is the nearest (the last run ends by the East River)` : `${r.station} station · entrance ${r.walk < 40 ? 'right at the corner' : `about ${Math.round(r.walk * 3.281 / 10) * 10}\u00a0ft away`}`;
-  $('turnsS').textContent = `Street by street (${r.turns.length} turns)`;
-  const say = ([nm, mi, dr]) => `${dr ? esc(cap(dr)) + ' on ' : ''}${esc(short(nm))} <span>${mi.toFixed(2)} mi</span>`;
-  $('turns').innerHTML = r.turns.map(t => `<li>${say(t)}</li>`).join('');
-  const big = r.turns.filter(t => t[1] >= 0.45);
-  $('brief').innerHTML = (big.length ? big : r.turns.slice(0, 5)).map(t => `<li>${say(t)}</li>`).join('') + (big.length ? `<li class="mute">plus ${r.turns.length - big.length} short connecting stretches</li>` : '');
+  $('rSubT').textContent = r.title;
+  const ft = r.walk * 3.281;
+  $('rSub').textContent = `${r.station} station · entrance ${r.walk < 40 ? 'right at the corner' : ft < 1000 ? `about ${Math.round(ft / 10) * 10}\u00a0ft away` : `about ${(ft / 5280).toFixed(1)}\u00a0mi away`}`;
+  $('turnsS').textContent = `Every turn (${r.turns.length})`;
+  $('turns').innerHTML = r.turns.map(([nm, mi, dr]) => `<li>${dr ? esc(cap(dr)) + ' on ' : ''}${esc(nm)} <span>${mi.toFixed(2)} mi</span></li>`).join('');
+  const side = t => t.side ? `<small>Short side trip: ${esc(t.side.join(', '))}</small>` : '';
+  let num = 0;
+  $('brief').innerHTML = r.steps.map(t => t.k === 'line'
+    ? `<li value="${++num}"><b>${esc(t.nm)}</b> ${t.dir ? esc(t.dir) + ' ' : ''}from ${esc(t.a)} to ${esc(t.b)} <span>${t.mi.toFixed(1)} mi</span>${t.gap ? '<small>The street is interrupted: follow the map around the gap.</small>' : ''}${side(t)}</li>`
+    : t.k === 'link' ? `<li class="j">Go to ${esc(t.t)}${t.via.length ? ' by ' + esc(t.via.join(' and ')) : ''} <span>${t.mi.toFixed(1)} mi</span></li>`
+    : `<li class="j">Short side trip: ${esc(t.side.join(', '))}</li>`).join('');
+  const ln = r.steps.filter(t => t.k === 'line');
+  $('nums').innerHTML = ln.length < 2 ? '' : ln.map((t, k) => { const [x, y] = proj(t.at[0], t.at[1]); return `<g data-x="${x.toFixed(0)}" data-y="${y.toFixed(0)}"><circle r="9"/><text>${k + 1}</text></g>`; }).reverse().join('');
   $('prev').disabled = cur === 0; $('next').disabled = cur === RUNS.length - 1;
-  for (const b of $('list').children) b.classList.toggle('s', +b.dataset.n === r.n);
+  for (const b of $('list').querySelectorAll('button')) b.classList.toggle('s', +b.dataset.n === r.n);
   $('msg').textContent = '';
   const nn = String(r.n).padStart(2, '0');
   $('gpx').href = `gpx/run_${nn}.gpx`; $('gpx').setAttribute('download', `manhattan-run-${nn}.gpx`);
@@ -464,7 +482,8 @@ async function boot() {
   $('fRuns').textContent = RUNS.length; $('allH').textContent = `All ${RUNS.length} runs`;
   $('fTotal').textContent = Math.round(data.total) + ' mi';
   $('fUniq').textContent = Math.round(data.unique) + ' mi';
-  $('list').innerHTML = RUNS.map(r => `<button data-n="${r.n}"><b>${r.n}</b><span class="t">${esc(short(r.start))} → ${esc(short(r.end))}</span><span class="m">${r.mi.toFixed(1)} mi</span></button>`).join('');
+  const part = r => r.phase === 'Avenues' ? (r.n < 12 ? 'Avenues: 1st Ave to 8th Ave and Harlem' : 'Avenues: 9th Ave to Broadway') : r.phase === 'Uptown avenues' ? 'Avenues: Harlem to Inwood' : r.phase === 'Downtown' ? 'Downtown, by neighborhood' : 'Numbered streets, in order';
+  $('list').innerHTML = RUNS.map((r, i) => (i && part(RUNS[i - 1]) === part(r) ? '' : `<h3>${part(r)}</h3>`) + `<button data-n="${r.n}"><b>${r.n}</b><span class="t">${esc(r.title)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span><span class="m">${r.mi.toFixed(1)} mi</span></button>`).join('');
   $('list').onclick = e => { const b = e.target.closest('button'); if (b) { select(+b.dataset.n - 1); scrollTo({top: 0, behavior: 'smooth'}); } };
   draw();
   fitBox(full.b, false);
