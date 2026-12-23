@@ -66,6 +66,14 @@ header h1 span{color:var(--hot)}
 #flow{stroke:#fff;stroke-width:2;opacity:.9}
 .mapctl{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:6px}
 .mapctl button{width:44px;padding:0;font-size:20px;background:var(--bg)}
+.loc{position:absolute;left:10px;top:10px;right:64px;display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;pointer-events:none}
+.loc button{pointer-events:auto;background:var(--bg)}
+.loc button[aria-pressed=true]{background:#1a73e8;border-color:#1a73e8;color:#fff}
+#locMsg{flex-basis:100%;font-size:15px;font-weight:600}
+#locMsg:empty{display:none}
+#locMsg span{display:inline-block;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+#locMsg.off span{background:#b3261e;border-color:#b3261e;color:#fff}
+#meAcc{fill:#1a73e8;opacity:.16}
 .legend{position:absolute;left:10px;bottom:10px;font-size:13px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 10px;display:flex;gap:12px;align-items:center}
 .legend i{display:inline-block;width:16px;height:4px;border-radius:2px;vertical-align:middle;margin-right:4px}
 </style>
@@ -76,6 +84,11 @@ header h1 span{color:var(--hot)}
       <button id="zin" aria-label="Zoom in">+</button>
       <button id="zout" aria-label="Zoom out">−</button>
       <button id="zall" aria-label="Show whole island" title="Whole island">⤢</button>
+    </div>
+    <div class="loc">
+      <button id="loc" aria-pressed="false">Show my location</button>
+      <button id="recenter" hidden>Re-center</button>
+      <div id="locMsg" role="status"></div>
     </div>
     <div class="legend"><span><i style="background:var(--hot)"></i>this run</span><span><i style="background:var(--done)"></i>done</span><span class="mute">grid north up</span></div>
   </div>
@@ -182,6 +195,7 @@ dialog .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
     <li>Left out because they aren't for runners: the FDR, Harlem River Drive and their ramps and service roads, the Henry Hudson Parkway, tunnels and their approaches, the river bridges and the Central Park transverses. The Central Park loop isn't a street, so it isn't counted.</li>
     <li>West St, 12th Ave and South St are busy roads. Run them on the waterfront path or sidewalk alongside.</li>
     <li>Where a street has two roadways side by side, such as Park Ave, upper Broadway or parts of Riverside Dr, it counts once. Run whichever side you like.</li>
+    <li>Show my location puts a live dot on the map while you run. Keep this page open with the screen on: it pauses when the phone is locked and picks up again when you unlock it. Your location stays on your phone.</li>
     <li>Short lanes and dead ends are out-and-back side trips from the street they touch, listed under that street.</li>
     <li>Half the runs finish within about 100 ft of a subway entrance. The last run ends farthest from one, about 0.4 miles.</li>
     <li>Runs marked in blue are ones I've finished. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 87 GPX files (.zip)</a>.</li>
@@ -269,6 +283,7 @@ map.addEventListener('pointermove', e => {
   const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
   if (ptrs.size === 1) {
     const upp = Math.max(vb.w / map.clientWidth, vb.h / map.clientHeight);
+    setFollow(false);
     setVB({...vb, x: vb.x - (e.clientX - prev[0]) * upp, y: vb.y - (e.clientY - prev[1]) * upp});
   } else if (ptrs.size === 2) {
     const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -282,13 +297,87 @@ map.addEventListener('wheel', e => { e.preventDefault(); zoomAt(Math.exp(e.delta
 const center = () => { const r = map.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 $('zin').onclick = () => zoomAt(0.6, ...center());
 $('zout').onclick = () => zoomAt(1.6, ...center());
-$('zall').onclick = () => fitBox(full.b, true);
+$('zall').onclick = () => { setFollow(false); fitBox(full.b, true); };
+
+// live location: stays in this browser, nothing is sent anywhere
+let watchId = null, me = null, follow = false, wake = null;
+function setFollow(on) { follow = on; $('recenter').hidden = on || watchId === null || !me; }
+function locSay(text, off = false) {
+  $('locMsg').classList.toggle('off', off);
+  $('locMsg').replaceChildren();
+  if (text) { const s = document.createElement('span'); s.textContent = text; $('locMsg').append(s); }
+}
+function offRoute() {   // metres from the dot to the nearest part of this run
+  let best = Infinity;
+  const q = RUNS[cur].xy;
+  for (let i = 1; i < q.length; i++) {
+    const [x1, y1] = q[i - 1], dx = q[i][0] - x1, dy = q[i][1] - y1, l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, ((me.x - x1) * dx + (me.y - y1) * dy) / l)) : 0;
+    best = Math.min(best, Math.hypot(me.x - x1 - t * dx, me.y - y1 - t * dy));
+  }
+  return best;
+}
+function showMe() {
+  const d = offRoute(), ft = d * 3.281, on = d <= Math.max(35, me.acc);
+  $('me').setAttribute('visibility', 'visible');
+  for (const c of [$('meDot'), $('meAcc')]) { c.setAttribute('cx', me.x); c.setAttribute('cy', me.y); }
+  $('meAcc').setAttribute('r', me.acc);
+  locSay(on ? 'On the route' : ft < 1000 ? `About ${Math.round(ft / 50) * 50} ft off the route` : `${(ft / 5280).toFixed(1)} mi from this run`, !on);
+  if (follow) setVB({...vb, x: me.x - vb.w / 2, y: me.y - vb.h / 2});
+}
+function centerOnMe() {
+  const b = RUNS[cur].b;
+  if (offRoute() > 800) {   // not there yet: show the run and the dot together
+    setFollow(false);
+    fitBox([Math.min(b[0], me.x), Math.min(b[1], me.y), Math.max(b[2], me.x), Math.max(b[3], me.y)], false);
+  } else {
+    setFollow(true);
+    fitBox([me.x - 220, me.y - 220, me.x + 220, me.y + 220], false);
+  }
+}
+function startWatch() {
+  watchId = navigator.geolocation.watchPosition(p => {
+    const first = !me, [x, y] = proj(p.coords.latitude, p.coords.longitude);
+    me = {x, y, acc: p.coords.accuracy};
+    if (first) centerOnMe();
+    showMe();
+  }, e => {
+    if (e.code === 1) { stopLoc(); locSay('Location is blocked. Allow it for this site in your browser settings, then try again.', true); }
+    else locSay('Looking for GPS…');
+  }, {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});
+}
+function keepAwake() {
+  if (wake && !wake.released) return;   // phones drop the lock when the page is hidden
+  if (!navigator.wakeLock) { $('msg').textContent = 'This browser can’t keep the screen on. Set your phone’s auto-lock to a longer time while you run.'; return; }
+  navigator.wakeLock.request('screen').then(w => { if (watchId === null) w.release(); else wake = w; },
+    e => { $('msg').textContent = `The screen may turn off by itself (${e.message}). Low power mode can cause this.`; });
+}
+function stopLoc() {
+  navigator.geolocation.clearWatch(watchId); watchId = null; me = null;
+  if (wake) { wake.release(); wake = null; }
+  $('me').setAttribute('visibility', 'hidden');
+  $('loc').setAttribute('aria-pressed', 'false'); $('loc').textContent = 'Show my location';
+  setFollow(false); locSay('');
+}
+$('loc').onclick = () => {
+  if (watchId !== null) { stopLoc(); fitBox(RUNS[cur].b, true); return; }
+  if (!navigator.geolocation) { locSay('This browser has no location support.', true); return; }
+  $('loc').setAttribute('aria-pressed', 'true'); $('loc').textContent = 'Stop location';
+  locSay('Looking for GPS…');
+  startWatch(); keepAwake();
+  document.querySelector('.mapbox').scrollIntoView({block: 'start'});
+};
+$('recenter').onclick = () => { centerOnMe(); showMe(); };
+document.addEventListener('visibilitychange', () => {   // phone unlocked again: restart GPS and the screen lock
+  if (document.hidden || watchId === null) return;
+  navigator.geolocation.clearWatch(watchId); startWatch(); keepAwake();
+});
 
 // moving dashes show direction
 let flowUnit = 1, flowOff = 0, flowOn = !matchMedia('(prefers-reduced-motion:reduce)').matches;
 function flowTick() {
   const fl = $('flow');
-  if (fl && !document.hidden) { flowOff -= 0.6 * flowUnit; fl.setAttribute('stroke-dashoffset', flowOff); }
+  if (fl && !document.hidden && watchId === null) { flowOff -= 0.6 * flowUnit; fl.setAttribute('stroke-dashoffset', flowOff); }
   if (flowOn) requestAnimationFrame(flowTick);
 }
 
@@ -297,7 +386,8 @@ function draw() {
   map.innerHTML = `<g class="base">${base}</g><path id="selp"/><path id="flow"/><g id="nums"></g>` +
     `<circle class="mk" id="mS" data-r="8" fill="#111418" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
     `<circle class="mk" id="mE" data-r="8" fill="#ff5a1f" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
-    `<circle class="mk" id="mP" data-r="7" fill="#fff" stroke="#ff5a1f" stroke-width="3" vector-effect="non-scaling-stroke" visibility="hidden"/>`;
+    `<circle class="mk" id="mP" data-r="7" fill="#fff" stroke="#ff5a1f" stroke-width="3" vector-effect="non-scaling-stroke" visibility="hidden"/>` +
+    `<g id="me" visibility="hidden"><circle id="meAcc"/><circle class="mk" id="meDot" data-r="9" fill="#1a73e8" stroke="#fff" stroke-width="3" vector-effect="non-scaling-stroke"/></g>`;
 }
 function paintDone() {
   for (const p of map.querySelectorAll('.base path')) p.classList.toggle('d', done.has(+p.dataset.n));
@@ -350,7 +440,7 @@ function select(i, animate = true) {
   $('gpx').href = `gpx/run_${nn}.gpx`; $('gpx').setAttribute('download', `manhattan-run-${nn}.gpx`);
   if (location.hash !== '#run-' + r.n) history.replaceState(null, '', '#run-' + r.n);
   paintDone();
-  fitBox(r.b, animate);
+  if (me) { centerOnMe(); showMe(); } else fitBox(r.b, animate);
 }
 
 // play a dot along the run
