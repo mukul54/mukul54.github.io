@@ -60,6 +60,7 @@ header h1 span{color:var(--hot)}
 #map path{fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .base path{stroke:var(--street);stroke-width:1.4}
 .base path.d{stroke:var(--done);stroke-width:1.6}
+#ran{stroke:var(--done);stroke-width:4;opacity:.45}
 #selp{stroke:var(--hot);stroke-width:4}
 #nums circle{fill:var(--bg);stroke:var(--hot);stroke-width:2}
 #nums text{font:700 11px Barlow,sans-serif;fill:var(--ink);text-anchor:middle;dominant-baseline:central}
@@ -86,7 +87,7 @@ header h1 span{color:var(--hot)}
       <button id="zall" aria-label="Show whole island" title="Whole island">⤢</button>
     </div>
     <div class="loc">
-      <button id="loc" aria-pressed="false">Show my location</button>
+      <button id="loc" aria-pressed="false" disabled>Show my location</button>
       <button id="recenter" hidden>Re-center</button>
       <div id="locMsg" role="status"></div>
     </div>
@@ -112,6 +113,12 @@ header h1 span{color:var(--hot)}
 .brief span{color:var(--mute);font-variant-numeric:tabular-nums}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .acts button[aria-pressed=true]{background:var(--done);border-color:var(--done);color:#fff}
+#stopBox{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+#stopBox .acts{margin:0}
+#stopAt{width:100%;min-height:44px;accent-color:var(--hot)}
+#stopNote{font-size:14px}
+#stopPick{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
+#stopPick:empty{display:none}
 #msg{font-size:14px;min-height:20px;color:var(--mute)}
 details{border-top:1px solid var(--line);padding:10px 0}
 summary{cursor:pointer;font-weight:600;min-height:32px}
@@ -120,6 +127,15 @@ ol.turns li{padding:2px 0}
 ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
 </style>
   <section class="panel" aria-live="polite">
+    <div id="stopBox" hidden>
+      <b>Where did you stop?</b>
+      <div id="stopSay" role="status"></div>
+      <div id="stopNote" class="mute"></div>
+      <div id="stopPick"></div>
+      <label for="stopAt" class="mute">Slide until the marker on the map is on your spot</label>
+      <input id="stopAt" type="range" min="0" step="0.01">
+      <div class="acts"><button id="stopSave" class="go">Save this spot</button><button id="stopCancel">Cancel</button><button id="stopClear">Forget my spot</button></div>
+    </div>
     <div class="nav">
       <h2 id="rTitle">Run 1</h2>
       <button id="prev" aria-label="Previous run">‹</button>
@@ -134,6 +150,7 @@ ol.turns span{color:var(--mute);font-variant-numeric:tabular-nums}
     </dl>
     <div class="acts">
       <button id="done" aria-pressed="false" hidden>Mark as done</button>
+      <button id="stopBtn" hidden>I stopped here</button>
       <button id="play" class="go">Play route</button>
       <a id="gpx" class="btn" href="#" download>Download GPX</a>
     </div>
@@ -196,6 +213,7 @@ dialog .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
     <li>West St, 12th Ave and South St are busy roads. Run them on the waterfront path or sidewalk alongside.</li>
     <li>Where a street has two roadways side by side, such as Park Ave, upper Broadway or parts of Riverside Dr, it counts once. Run whichever side you like.</li>
     <li>Show my location puts a live dot on the map while you run. Keep this page open with the screen on: it pauses when the phone is locked and picks up again when you unlock it. Your location stays on your phone.</li>
+    <li>I stopped here (shown when signed in) saves the spot where a run was cut short, on that phone only. The run then starts from there next time.</li>
     <li>Short lanes and dead ends are out-and-back side trips from the street they touch, listed under that street.</li>
     <li>Half the runs finish within about 100 ft of a subway entrance. The last run ends farthest from one, about 0.4 miles.</li>
     <li>Runs marked in blue are ones I've finished. Download every run at once: <a href="manhattan-every-street-gpx.zip">all 87 GPX files (.zip)</a>.</li>
@@ -307,9 +325,14 @@ function locSay(text, off = false) {
   $('locMsg').replaceChildren();
   if (text) { const s = document.createElement('span'); s.textContent = text; $('locMsg').append(s); }
 }
+function leftBox() {
+  if (!left) return RUNS[cur].b;
+  const x = left.after.map(q => q[0]), y = left.after.map(q => q[1]);
+  return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
+}
 function offRoute() {   // metres from the dot to the nearest part of this run
   let best = Infinity;
-  const q = RUNS[cur].xy;
+  const q = left ? left.after : RUNS[cur].xy;
   for (let i = 1; i < q.length; i++) {
     const [x1, y1] = q[i - 1], dx = q[i][0] - x1, dy = q[i][1] - y1, l = dx * dx + dy * dy;
     const t = l ? Math.max(0, Math.min(1, ((me.x - x1) * dx + (me.y - y1) * dy) / l)) : 0;
@@ -326,7 +349,7 @@ function showMe() {
   if (follow) setVB({...vb, x: me.x - vb.w / 2, y: me.y - vb.h / 2});
 }
 function centerOnMe() {
-  const b = RUNS[cur].b;
+  const b = leftBox();
   if (offRoute() > 800) {   // not there yet: show the run and the dot together
     setFollow(false);
     fitBox([Math.min(b[0], me.x), Math.min(b[1], me.y), Math.max(b[2], me.x), Math.max(b[3], me.y)], false);
@@ -360,7 +383,7 @@ function stopLoc() {
   setFollow(false); locSay('');
 }
 $('loc').onclick = () => {
-  if (watchId !== null) { stopLoc(); fitBox(RUNS[cur].b, true); return; }
+  if (watchId !== null) { stopLoc(); fitBox(leftBox(), true); return; }
   if (!navigator.geolocation) { locSay('This browser has no location support.', true); return; }
   $('loc').setAttribute('aria-pressed', 'true'); $('loc').textContent = 'Stop location';
   locSay('Looking for GPS…');
@@ -383,10 +406,11 @@ function flowTick() {
 
 function draw() {
   const base = RUNS.map(r => `<path data-n="${r.n}" d="${r.d}"/>`).join('');
-  map.innerHTML = `<g class="base">${base}</g><path id="selp"/><path id="flow"/><g id="nums"></g>` +
+  map.innerHTML = `<g class="base">${base}</g><path id="ran"/><path id="selp"/><path id="flow"/><g id="nums"></g>` +
     `<circle class="mk" id="mS" data-r="8" fill="#111418" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
     `<circle class="mk" id="mE" data-r="8" fill="#ff5a1f" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
     `<circle class="mk" id="mP" data-r="7" fill="#fff" stroke="#ff5a1f" stroke-width="3" vector-effect="non-scaling-stroke" visibility="hidden"/>` +
+    `<circle class="mk" id="mK" data-r="10" fill="#111418" stroke="#ff5a1f" stroke-width="4" vector-effect="non-scaling-stroke" visibility="hidden"/>` +
     `<g id="me" visibility="hidden"><circle id="meAcc"/><circle class="mk" id="meDot" data-r="9" fill="#1a73e8" stroke="#fff" stroke-width="3" vector-effect="non-scaling-stroke"/></g>`;
 }
 function paintDone() {
@@ -395,8 +419,12 @@ function paintDone() {
   $('barI').style.width = (100 * n / RUNS.length) + '%';
   $('progT').textContent = `${n} of ${RUNS.length} runs done · ${mi.toFixed(0)} mi`;
   for (const b of $('list').querySelectorAll('button')) b.classList.toggle('d', done.has(+b.dataset.n));
+  for (const b of $('list').querySelectorAll('button')) {
+    const q = RUNS[b.dataset.n - 1], here = stop && stop.n === q.n;
+    b.querySelector('.m').textContent = here ? `${(q.mi - stop.mi).toFixed(1)} mi left` : `${q.mi.toFixed(1)} mi`;
+  }
   const rc = RUNS[cur], fin = doneDates[rc.n];
-  $('rMeta').textContent = `${rc.mi.toFixed(1)} mi · ${rc.new.toFixed(1)} mi of it new street` + (fin ? ` · run on ${fmtDate(fin)}` : '');
+  $('rMeta').textContent = (left ? `${(rc.mi - stop.mi).toFixed(1)} mi left of ${rc.mi.toFixed(1)}` : `${rc.mi.toFixed(1)} mi · ${rc.new.toFixed(1)} mi of it new street`) + (fin ? ` · run on ${fmtDate(fin)}` : '');
   $('done').setAttribute('aria-pressed', done.has(RUNS[cur].n));
   $('done').textContent = done.has(RUNS[cur].n) ? 'Done ✓' : 'Mark as done';
   pace();
@@ -413,12 +441,17 @@ function select(i, animate = true) {
   stopPlay();
   cur = Math.max(0, Math.min(RUNS.length - 1, i));
   const r = RUNS[cur];
-  $('selp').setAttribute('d', r.d); $('flow').setAttribute('d', r.d);
-  const [sx, sy] = r.xy[0], [ex, ey] = r.xy[r.xy.length - 1];
+  closeStop();
+  left = stop && stop.n === r.n ? cutAt(r, stop.mi) : null;
+  const from = left ? stop.mi : 0, d = left ? lineD(left.after) : r.d;
+  $('selp').setAttribute('d', d); $('flow').setAttribute('d', d);
+  $('ran').setAttribute('d', left ? lineD(left.before) : '');
+  $('stopBtn').textContent = left ? 'Move my spot' : 'I stopped here';
+  const [sx, sy] = left ? left.at : r.xy[0], [ex, ey] = r.xy[r.xy.length - 1];
   $('mS').setAttribute('cx', sx); $('mS').setAttribute('cy', sy);
   $('mE').setAttribute('cx', ex); $('mE').setAttribute('cy', ey);
   $('rTitle').textContent = `Run ${r.n}`;
-  $('rStart').textContent = short(r.start);
+  $('rStart').textContent = left ? `Where you stopped: ${streetAt(r, from)}, mile ${from.toFixed(1)}` : short(r.start);
   $('rEnd').textContent = short(r.end);
   $('rSubT').textContent = r.title;
   const ft = r.walk * 3.281;
@@ -427,21 +460,101 @@ function select(i, animate = true) {
   $('turns').innerHTML = r.turns.map(([nm, mi, dr]) => `<li>${dr ? esc(cap(dr)) + ' on ' : ''}${esc(nm)} <span>${mi.toFixed(2)} mi</span></li>`).join('');
   const side = t => t.side ? `<small>Short side trip: ${esc(t.side.join(', '))}</small>` : '';
   let num = 0;
-  $('brief').innerHTML = r.steps.map(t => t.k === 'line'
-    ? `<li value="${++num}"><b>${esc(t.nm)}</b> ${t.dir ? esc(t.dir) + ' ' : ''}from ${esc(t.a)} to ${esc(t.b)} <span>${t.mi.toFixed(1)} mi</span>${t.gap ? '<small>The street is interrupted: follow the map around the gap.</small>' : ''}${side(t)}</li>`
+  const todo = r.steps.map((t, k) => ({...t, num: t.k === 'line' ? ++num : 0, mid: !!left && from > (k ? r.steps[k - 1].e : 0) + 0.05 && from < t.e})).filter(t => t.e > from + 0.02);
+  const skipped = r.steps.filter(t => t.k === 'line').length - todo.filter(t => t.k === 'line').length;
+  $('brief').innerHTML = (skipped ? `<li class="j">Already run: ${skipped === 1 ? 'direction 1' : `directions 1 to ${skipped}`}</li>` : '') + todo.map(t => t.k === 'line'
+    ? `<li value="${t.num}">${t.mid ? '<small>You’re partway along this one:</small>' : ''}<b>${esc(t.nm)}</b> ${t.dir ? esc(t.dir) + ' ' : ''}from ${esc(t.a)} to ${esc(t.b)} <span>${t.mi.toFixed(1)} mi</span>${t.gap ? '<small>The street is interrupted: follow the map around the gap.</small>' : ''}${side(t)}</li>`
     : t.k === 'link' ? `<li class="j">Go to ${esc(t.t)}${t.via.length ? ' by ' + esc(t.via.join(' and ')) : ''} <span>${t.mi.toFixed(1)} mi</span></li>`
     : `<li class="j">Short side trip: ${esc(t.side.join(', '))}</li>`).join('');
-  const ln = r.steps.filter(t => t.k === 'line');
-  $('nums').innerHTML = ln.length < 2 ? '' : ln.map((t, k) => { const [x, y] = proj(t.at[0], t.at[1]); return `<g data-x="${x.toFixed(0)}" data-y="${y.toFixed(0)}"><circle r="9"/><text>${k + 1}</text></g>`; }).reverse().join('');
+  const ln = todo.filter(t => t.k === 'line' && !t.mid);
+  $('nums').innerHTML = ln.length < 2 && !left ? '' : ln.map(t => { const [x, y] = proj(t.at[0], t.at[1]); return `<g data-x="${x.toFixed(0)}" data-y="${y.toFixed(0)}"><circle r="9"/><text>${t.num}</text></g>`; }).reverse().join('');
   $('prev').disabled = cur === 0; $('next').disabled = cur === RUNS.length - 1;
   for (const b of $('list').querySelectorAll('button')) b.classList.toggle('s', +b.dataset.n === r.n);
   $('msg').textContent = '';
   const nn = String(r.n).padStart(2, '0');
-  $('gpx').href = `gpx/run_${nn}.gpx`; $('gpx').setAttribute('download', `manhattan-run-${nn}.gpx`);
+  if (gpxUrl) { URL.revokeObjectURL(gpxUrl); gpxUrl = null; }
+  if (left) gpxUrl = URL.createObjectURL(restGpx(r));
+  $('gpx').href = gpxUrl || `gpx/run_${nn}.gpx`;
+  $('gpx').setAttribute('download', `manhattan-run-${nn}${left ? '-rest' : ''}.gpx`);
+  $('gpx').textContent = left ? 'Download the rest as GPX' : 'Download GPX';
   if (location.hash !== '#run-' + r.n) history.replaceState(null, '', '#run-' + r.n);
   paintDone();
-  if (me) { centerOnMe(); showMe(); } else fitBox(r.b, animate);
+  if (me) { centerOnMe(); showMe(); } else fitBox(leftBox(), animate);
 }
+
+// "I stopped here": the spot is kept on this phone only
+let stop = null;                       // {n: run number, mi: miles into that run}
+let left = null;                       // the part of the selected run still to do
+const lineD = xy => 'M' + xy.map(([x, y]) => `${x.toFixed(0)} ${y.toFixed(0)}`).join('L');
+function cutAt(r, mi) {                // split a run at a mileage
+  const m = r.cum[r.cum.length - 1] * Math.max(0, Math.min(1, mi / r.mi));
+  let i = 1; while (i < r.cum.length - 1 && r.cum[i] < m) i++;
+  const k = (m - r.cum[i - 1]) / ((r.cum[i] - r.cum[i - 1]) || 1), mix = (a, b) => a + (b - a) * k;
+  const at = [mix(r.xy[i - 1][0], r.xy[i][0]), mix(r.xy[i - 1][1], r.xy[i][1])];
+  const ll = [mix(r.p[2 * i - 2], r.p[2 * i]), mix(r.p[2 * i - 1], r.p[2 * i + 1])];
+  return {at, before: [...r.xy.slice(0, i), at], after: [at, ...r.xy.slice(i)], llAfter: [...ll, ...r.p.slice(2 * i)]};
+}
+function streetAt(r, mi) {
+  const all = r.turns.reduce((s, t) => s + t[1], 0); let sum = 0;
+  for (const t of r.turns) { sum += t[1]; if (sum / all * r.mi >= mi) return t[0]; }
+  return r.turns[r.turns.length - 1][0];
+}
+function passes(r) {                   // every place the run goes by the blue dot, as mileages
+  const near = Math.max(35, Math.min(me.acc, 60)), out = [];
+  for (let i = 1; i < r.xy.length; i++) {
+    const [x1, y1] = r.xy[i - 1], dx = r.xy[i][0] - x1, dy = r.xy[i][1] - y1, l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, ((me.x - x1) * dx + (me.y - y1) * dy) / l)) : 0;
+    const d = Math.hypot(me.x - x1 - t * dx, me.y - y1 - t * dy);
+    if (d > near) continue;
+    const mi = (r.cum[i - 1] + t * (r.cum[i] - r.cum[i - 1])) / r.cum[r.cum.length - 1] * r.mi, last = out[out.length - 1];
+    if (last && mi - last.end < 0.08) { last.end = mi; if (d < last.d) { last.d = d; last.mi = mi; } }
+    else out.push({mi, d, end: mi});
+  }
+  return out;
+}
+function stopTo(mi) {
+  const r = RUNS[cur], [x, y] = cutAt(r, mi).at;
+  $('stopAt').value = mi;
+  $('mK').setAttribute('cx', x); $('mK').setAttribute('cy', y); $('mK').setAttribute('visibility', 'visible');
+  if (x < vb.x || x > vb.x + vb.w || y < vb.y || y > vb.y + vb.h) { setFollow(false); setVB({...vb, x: x - vb.w / 2, y: y - vb.h / 2}); }
+  $('stopSay').textContent = `Mile ${mi.toFixed(2)} of ${r.mi.toFixed(1)}, on ${streetAt(r, mi)}. ${(r.mi - mi).toFixed(1)} mi left.`;
+}
+function closeStop() { $('stopBox').hidden = true; $('mK').setAttribute('visibility', 'hidden'); }
+$('stopBtn').onclick = () => {
+  const r = RUNS[cur], mine = stop && stop.n === r.n;
+  $('stopBox').hidden = false; $('stopAt').max = r.mi; $('stopClear').hidden = !mine;
+  $('stopPick').replaceChildren();
+  const at = me ? passes(r) : [];
+  stopTo(at.length ? at.reduce((a, b) => b.d < a.d ? b : a).mi : mine ? stop.mi : r.mi / 2);
+  if (at.length > 1) for (const c of at) {
+    const b = document.createElement('button'); b.textContent = `Mile ${c.mi.toFixed(1)}, ${streetAt(r, c.mi)}`;
+    b.onclick = () => stopTo(c.mi); $('stopPick').append(b);
+  }
+  $('stopNote').textContent = at.length > 1 ? 'The run passes this spot more than once. Pick the one you reached.'
+    : me && !at.length ? 'You’re not on this run right now, so slide to where you stopped.' : me ? '' : 'Turn on Show my location first to fill this in for you, or just slide.';
+  $('stopBox').scrollIntoView({block: 'end'});
+};
+$('stopAt').oninput = () => stopTo(+$('stopAt').value);
+$('stopCancel').onclick = () => { closeStop(); $('msg').textContent = ''; };
+$('stopClear').onclick = () => { setStop(null); $('msg').textContent = 'Forgotten. This run starts from the beginning again.'; };
+$('stopSave').onclick = () => {
+  const r = RUNS[cur], mi = +$('stopAt').value;
+  if (mi < 0.03) { $('msg').textContent = 'That’s the start of the run, so there’s nothing to save.'; return; }
+  if (mi > r.mi - 0.03) { setStop(null); $('msg').textContent = `That’s the end of Run ${r.n}. Mark it as done instead.`; return; }
+  setStop({n: r.n, mi});
+  $('msg').textContent = `Saved. Next time Run ${r.n} starts here, with ${(r.mi - mi).toFixed(1)} mi left.`;
+};
+function setStop(v) {
+  stop = v;
+  if (v) localStorage.setItem('mes-stop', JSON.stringify(v)); else localStorage.removeItem('mes-stop');
+  closeStop(); select(cur);
+}
+function restGpx(r) {                  // a GPX of only what is left
+  const name = `Run ${r.n} from mile ${stop.mi.toFixed(1)}`, q = left.llAfter; let t = '';
+  for (let i = 0; i < q.length; i += 2) t += `<trkpt lat="${q[i].toFixed(6)}" lon="${q[i + 1].toFixed(6)}"/>\n`;
+  return new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="manhattan-every-street" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${name}</name></metadata>\n<trk><name>${name}</name><trkseg>\n${t}</trkseg></trk>\n</gpx>\n`], {type: 'application/gpx+xml'});
+}
+let gpxUrl = null;
 
 // play a dot along the run
 let playing = 0;
@@ -502,7 +615,7 @@ async function ghPut(message) {
   sha = (await r.json()).content.sha;
 }
 function ownerMode(on) {
-  $('done').hidden = !on;
+  $('done').hidden = !on; $('stopBtn').hidden = !on;
   $('ownerOpen').textContent = on ? 'Owner: signed in' : 'Owner sign-in';
 }
 $('done').onclick = async () => {
@@ -515,6 +628,7 @@ $('done').onclick = async () => {
     if (on) doneDates[n] = today(); else delete doneDates[n];
     await ghPut(on ? `Run ${n} done` : `Run ${n} unmarked`);
     done = new Set(Object.keys(doneDates).map(Number));
+    if (on && stop && stop.n === n) setStop(null);
     $('msg').textContent = on ? `Run ${n} saved as done. Visitors will see it within a few minutes.` : `Run ${n} unmarked.`;
   } catch (e) {
     $('msg').textContent = e === 401 || e === 403 ? 'GitHub didn’t accept the token. It may have expired: sign in again below.'
@@ -557,6 +671,8 @@ async function boot() {
   try { localStorage.removeItem('mes-done'); token = localStorage.getItem('mes-gh-token'); } catch (e) {}
   if (token) { try { await ghGet(); ownerMode(true); } catch (e) { token = null; } }
   if (!token) { try { await loadPublic(); } catch (e) {} }
+  $('stopBtn').hidden = !localStorage.getItem('mes-gh-token');   // works without a connection too
+  stop = JSON.parse(localStorage.getItem('mes-stop'));
   const res = await fetch('runs.json'); const data = await res.json();
   let bx = [1e9, 1e9, -1e9, -1e9];
   RUNS = data.runs.map(r => {
@@ -566,7 +682,9 @@ async function boot() {
       b = [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)];
     }
     bx = [Math.min(bx[0], b[0]), Math.min(bx[1], b[1]), Math.max(bx[2], b[2]), Math.max(bx[3], b[3])];
-    return {...r, xy, b, d: 'M' + xy.map(([x, y]) => `${x.toFixed(0)} ${y.toFixed(0)}`).join('L')};
+    const cum = [0];
+    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    return {...r, xy, cum, b, d: 'M' + xy.map(([x, y]) => `${x.toFixed(0)} ${y.toFixed(0)}`).join('L')};
   });
   full = {b: bx, w: bx[2] - bx[0]};
   $('fRuns').textContent = RUNS.length; $('allH').textContent = `All ${RUNS.length} runs`;
@@ -579,7 +697,8 @@ async function boot() {
   fitBox(full.b, false);
   const m = location.hash.match(/^#run-(\d+)$/);
   const firstOpen = RUNS.findIndex(r => !done.has(r.n));
-  select(m ? +m[1] - 1 : Math.max(0, firstOpen), false);
+  select(m ? +m[1] - 1 : stop ? stop.n - 1 : Math.max(0, firstOpen), false);
+  $('loc').disabled = false;
   if (flowOn) requestAnimationFrame(flowTick);
   new ResizeObserver(() => setVB(vb)).observe(map);
 }
