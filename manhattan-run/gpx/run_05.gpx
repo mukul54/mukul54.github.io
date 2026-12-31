@@ -1,57 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="manhattan-every-street" xmlns="http://www.topografix.com/GPX/1/1">
-<metadata><name>Run 05 - Lexington Ave, Park Ave, Park Ave South, 4th Ave</name></metadata>
-<trk><name>Run 05 - Lexington Ave, Park Ave, Park Ave South, 4th Ave</name><trkseg>
-<trkpt lat="40.798634" lon="-73.941622"/>
-<trkpt lat="40.798729" lon="-73.941551"/>
-<trkpt lat="40.799257" lon="-73.941173"/>
-<trkpt lat="40.799311" lon="-73.941134"/>
-<trkpt lat="40.799362" lon="-73.941096"/>
-<trkpt lat="40.799883" lon="-73.940713"/>
-<trkpt lat="40.799940" lon="-73.940672"/>
-<trkpt lat="40.800000" lon="-73.940627"/>
-<trkpt lat="40.800191" lon="-73.940487"/>
-<trkpt lat="40.800508" lon="-73.940255"/>
-<trkpt lat="40.800568" lon="-73.940208"/>
-<trkpt lat="40.800622" lon="-73.940169"/>
-<trkpt lat="40.801129" lon="-73.939799"/>
-<trkpt lat="40.801186" lon="-73.939758"/>
-<trkpt lat="40.801249" lon="-73.939711"/>
-<trkpt lat="40.801768" lon="-73.939333"/>
-<trkpt lat="40.801820" lon="-73.939295"/>
-<trkpt lat="40.801873" lon="-73.939258"/>
-<trkpt lat="40.802123" lon="-73.939075"/>
-<trkpt lat="40.802396" lon="-73.938877"/>
-<trkpt lat="40.802453" lon="-73.938837"/>
-<trkpt lat="40.802505" lon="-73.938800"/>
-<trkpt lat="40.803021" lon="-73.938419"/>
-<trkpt lat="40.803077" lon="-73.938378"/>
-<trkpt lat="40.803136" lon="-73.938335"/>
-<trkpt lat="40.803653" lon="-73.937959"/>
-<trkpt lat="40.803708" lon="-73.937921"/>
-<trkpt lat="40.803765" lon="-73.937877"/>
-<trkpt lat="40.803799" lon="-73.937853"/>
-<trkpt lat="40.804295" lon="-73.937487"/>
-<trkpt lat="40.804380" lon="-73.937425"/>
-<trkpt lat="40.804473" lon="-73.937360"/>
-<trkpt lat="40.805002" lon="-73.936977"/>
-<trkpt lat="40.805056" lon="-73.936937"/>
-<trkpt lat="40.805116" lon="-73.936893"/>
-<trkpt lat="40.805629" lon="-73.936514"/>
-<trkpt lat="40.805679" lon="-73.936478"/>
-<trkpt lat="40.805738" lon="-73.936435"/>
-<trkpt lat="40.806243" lon="-73.936066"/>
-<trkpt lat="40.806298" lon="-73.936025"/>
-<trkpt lat="40.806358" lon="-73.935983"/>
-<trkpt lat="40.806863" lon="-73.935605"/>
-<trkpt lat="40.806924" lon="-73.935567"/>
-<trkpt lat="40.806983" lon="-73.935524"/>
-<trkpt lat="40.807547" lon="-73.935112"/>
-<trkpt lat="40.808109" lon="-73.934702"/>
-<trkpt lat="40.808125" lon="-73.934694"/>
-<trkpt lat="40.808144" lon="-73.934691"/>
-<trkpt lat="40.808160" lon="-73.934691"/>
-<trkpt lat="40.808178" lon="-73.934696"/>
+<metadata><name>Run 05 - Park Ave, Park Ave South</name></metadata>
+<trk><name>Run 05 - Park Ave, Park Ave South</name><trkseg>
 <trkpt lat="40.808196" lon="-73.934706"/>
 <trkpt lat="40.808212" lon="-73.934719"/>
 <trkpt lat="40.808226" lon="-73.934737"/>

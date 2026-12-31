@@ -2,6 +2,30 @@
 <gpx version="1.1" creator="manhattan-every-street" xmlns="http://www.topografix.com/GPX/1/1">
 <metadata><name>Run 47 - 24th to 27th St</name></metadata>
 <trk><name>Run 47 - 24th to 27th St</name><trkseg>
+<trkpt lat="40.741364" lon="-73.989138"/>
+<trkpt lat="40.741395" lon="-73.989213"/>
+<trkpt lat="40.741503" lon="-73.989480"/>
+<trkpt lat="40.741551" lon="-73.989597"/>
+<trkpt lat="40.741654" lon="-73.989522"/>
+<trkpt lat="40.741915" lon="-73.989332"/>
+<trkpt lat="40.741955" lon="-73.989301"/>
+<trkpt lat="40.742163" lon="-73.989146"/>
+<trkpt lat="40.742219" lon="-73.989107"/>
+<trkpt lat="40.742253" lon="-73.989189"/>
+<trkpt lat="40.742323" lon="-73.989353"/>
+<trkpt lat="40.742345" lon="-73.989403"/>
+<trkpt lat="40.742454" lon="-73.989658"/>
+<trkpt lat="40.743444" lon="-73.992022"/>
+<trkpt lat="40.743518" lon="-73.992199"/>
+<trkpt lat="40.743568" lon="-73.992318"/>
+<trkpt lat="40.743628" lon="-73.992461"/>
+<trkpt lat="40.744524" lon="-73.994588"/>
+<trkpt lat="40.744554" lon="-73.994658"/>
+<trkpt lat="40.744711" lon="-73.995032"/>
+<trkpt lat="40.744765" lon="-73.995159"/>
+<trkpt lat="40.744823" lon="-73.995296"/>
+<trkpt lat="40.745343" lon="-73.996515"/>
+<trkpt lat="40.745920" lon="-73.997868"/>
 <trkpt lat="40.745965" lon="-73.997990"/>
 <trkpt lat="40.745981" lon="-73.998035"/>
 <trkpt lat="40.745992" lon="-73.998073"/>
@@ -380,14 +404,5 @@
 <trkpt lat="40.747304" lon="-73.997273"/>
 <trkpt lat="40.747279" lon="-73.997222"/>
 <trkpt lat="40.747217" lon="-73.997085"/>
-<trkpt lat="40.747154" lon="-73.996952"/>
-<trkpt lat="40.746466" lon="-73.995315"/>
-<trkpt lat="40.746203" lon="-73.994694"/>
-<trkpt lat="40.746068" lon="-73.994372"/>
-<trkpt lat="40.746018" lon="-73.994253"/>
-<trkpt lat="40.746065" lon="-73.994217"/>
-<trkpt lat="40.746205" lon="-73.994115"/>
-<trkpt lat="40.746562" lon="-73.993854"/>
-<trkpt lat="40.746618" lon="-73.993813"/>
 </trkseg></trk>
 </gpx>

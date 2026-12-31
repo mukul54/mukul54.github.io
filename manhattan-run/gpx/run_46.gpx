@@ -1,7 +1,45 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="manhattan-every-street" xmlns="http://www.topografix.com/GPX/1/1">
-<metadata><name>Run 46 - 21st to 24th St</name></metadata>
-<trk><name>Run 46 - 21st to 24th St</name><trkseg>
+<metadata><name>Run 46 - 20th to 24th St</name></metadata>
+<trk><name>Run 46 - 20th to 24th St</name><trkseg>
+<trkpt lat="40.742234" lon="-73.997002"/>
+<trkpt lat="40.742295" lon="-73.997125"/>
+<trkpt lat="40.742321" lon="-73.997185"/>
+<trkpt lat="40.743379" lon="-73.999713"/>
+<trkpt lat="40.743429" lon="-73.999850"/>
+<trkpt lat="40.743483" lon="-73.999993"/>
+<trkpt lat="40.743508" lon="-74.000052"/>
+<trkpt lat="40.744568" lon="-74.002563"/>
+<trkpt lat="40.744639" lon="-74.002732"/>
+<trkpt lat="40.744681" lon="-74.002833"/>
+<trkpt lat="40.744698" lon="-74.002876"/>
+<trkpt lat="40.744712" lon="-74.002909"/>
+<trkpt lat="40.744987" lon="-74.003557"/>
+<trkpt lat="40.745466" lon="-74.004698"/>
+<trkpt lat="40.745764" lon="-74.005408"/>
+<trkpt lat="40.745817" lon="-74.005534"/>
+<trkpt lat="40.745872" lon="-74.005668"/>
+<trkpt lat="40.745989" lon="-74.005943"/>
+<trkpt lat="40.746045" lon="-74.006075"/>
+<trkpt lat="40.746739" lon="-74.007707"/>
+<trkpt lat="40.746764" lon="-74.007769"/>
+<trkpt lat="40.746804" lon="-74.007882"/>
+<trkpt lat="40.746879" lon="-74.007869"/>
+<trkpt lat="40.747512" lon="-74.007751"/>
+<trkpt lat="40.747464" lon="-74.007637"/>
+<trkpt lat="40.747318" lon="-74.007290"/>
+<trkpt lat="40.747272" lon="-74.007183"/>
+<trkpt lat="40.746491" lon="-74.005300"/>
+<trkpt lat="40.746464" lon="-74.005235"/>
+<trkpt lat="40.746410" lon="-74.005098"/>
+<trkpt lat="40.746365" lon="-74.004984"/>
+<trkpt lat="40.746349" lon="-74.004943"/>
+<trkpt lat="40.746337" lon="-74.004915"/>
+<trkpt lat="40.745277" lon="-74.002393"/>
+<trkpt lat="40.745235" lon="-74.002297"/>
+<trkpt lat="40.745163" lon="-74.002126"/>
+<trkpt lat="40.745141" lon="-74.002074"/>
+<trkpt lat="40.744083" lon="-73.999554"/>
 <trkpt lat="40.744025" lon="-73.999413"/>
 <trkpt lat="40.743970" lon="-73.999282"/>
 <trkpt lat="40.743952" lon="-73.999239"/>
@@ -294,29 +332,5 @@
 <trkpt lat="40.741217" lon="-73.988782"/>
 <trkpt lat="40.741334" lon="-73.989065"/>
 <trkpt lat="40.741364" lon="-73.989138"/>
-<trkpt lat="40.741395" lon="-73.989213"/>
-<trkpt lat="40.741503" lon="-73.989480"/>
-<trkpt lat="40.741551" lon="-73.989597"/>
-<trkpt lat="40.741654" lon="-73.989522"/>
-<trkpt lat="40.741915" lon="-73.989332"/>
-<trkpt lat="40.741955" lon="-73.989301"/>
-<trkpt lat="40.742163" lon="-73.989146"/>
-<trkpt lat="40.742219" lon="-73.989107"/>
-<trkpt lat="40.742253" lon="-73.989189"/>
-<trkpt lat="40.742323" lon="-73.989353"/>
-<trkpt lat="40.742345" lon="-73.989403"/>
-<trkpt lat="40.742454" lon="-73.989658"/>
-<trkpt lat="40.743444" lon="-73.992022"/>
-<trkpt lat="40.743518" lon="-73.992199"/>
-<trkpt lat="40.743568" lon="-73.992318"/>
-<trkpt lat="40.743628" lon="-73.992461"/>
-<trkpt lat="40.744524" lon="-73.994588"/>
-<trkpt lat="40.744554" lon="-73.994658"/>
-<trkpt lat="40.744711" lon="-73.995032"/>
-<trkpt lat="40.744765" lon="-73.995159"/>
-<trkpt lat="40.744823" lon="-73.995296"/>
-<trkpt lat="40.745343" lon="-73.996515"/>
-<trkpt lat="40.745920" lon="-73.997868"/>
-<trkpt lat="40.745965" lon="-73.997990"/>
 </trkseg></trk>
 </gpx>
